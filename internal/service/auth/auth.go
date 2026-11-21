@@ -2,7 +2,6 @@ package auth
 
 import (
 	"auth-service/internal/model"
-	"auth-service/internal/service/internal"
 	db "auth-service/internal/storage"
 	"auth-service/internal/storage/vault"
 	"auth-service/pkg/audit"
@@ -31,136 +30,136 @@ var (
 	ErrEmptyLoginRequest = errors.New("empty login request")
 )
 
-const (
-	internalAPIAudience = "zanuda-internal-api"
-	serviceName         = "auth-service"
-)
+const internalAPIAudience = "zanuda-internal-api"
+
+// OperationLogin объединяет проверку параметров, секрета и выдачу JWT.
+const OperationLogin = "auth-service.login"
+
+// loginFields оставляет только короткие имена и списки прав. Параметры запроса
+// не удостоверяют личность. Секрет и произвольный текст в аудит не попадают.
+func loginFields(req model.LoginRequest) audit.EventContext {
+	fields := audit.EventContext{}
+
+	for key, value := range map[string]string{
+		"grant_type": string(req.GrantType), "client_id": req.ClientID, "scope": string(req.Scope),
+	} {
+		if safeLoginValue(value, req.ClientSecret) {
+			fields[key] = value
+		}
+	}
+
+	return fields
+}
+
+func safeLoginValue(value, secret string) bool {
+	if len(value) > 128 || (secret != "" && strings.Contains(value, secret)) {
+		return false
+	}
+
+	for _, ch := range value {
+		letter := ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z'
+
+		digit := ch >= '0' && ch <= '9'
+		if !letter && !digit && !strings.ContainsRune("_-: ", ch) {
+			return false
+		}
+	}
+
+	return true
+}
 
 // Login проверяет grant type и вызывает соответствующую функцию.
 // Допустимые grant type:
 //
 //   - ClientCredentialsGrantType
 func (s *Service) Login(ctx context.Context, req model.LoginRequest) (model.LoginResponse, error) {
+	a := audit.Current(ctx, OperationLogin)
+	if a == nil {
+		return model.LoginResponse{}, audit.ErrMissingAttempt
+	}
+
+	a.At(audit.StageValidateRequest.String())
+	a.Context(loginFields(req))
+
 	switch req.GrantType {
 	case model.ClientCredentialsGrantType:
 		return s.loginWithClientCredentials(ctx, req)
 	default:
-		operationLogin := fmt.Sprintf("%s.%s", serviceName, "login")
-
-		ctx = internal.WithOperation(ctx, operationLogin)
-
-		event := s.auditor.Create(fillCtx(ctx))
-		defer internal.WithPanicRecovery(ctx, event)()
-
-		event.AppendContext(audit.EventContext{
-			"client_id":  req.ClientID,
-			"grant_type": req.GrantType,
-			"scope":      req.Scope,
-		})
-
 		if req.IsEmpty() {
-			event.Append(audit.Message(messageEmptyLoginRequest))
-			event.WithError(audit.ErrCodeEmptyLoginRequest, audit.KindValidation, ErrEmptyLoginRequest)
-			event.Append(audit.Level(audit.ErrLevelWarn))
-
+			a.Fail(audit.ErrCodeEmptyLoginRequest, audit.KindValidation, audit.ErrLevelWarn, "got empty body in login request", ErrEmptyLoginRequest)
 			return model.LoginResponse{}, ErrEmptyLoginRequest
 		}
 
-		event.WithError(audit.ErrCodeInvalidGrantType, audit.KindValidation, ErrInvalidGrantType)
-		event.Append(audit.Level(audit.ErrLevelWarn))
+		a.Fail(audit.ErrCodeInvalidGrantType, audit.KindValidation, audit.ErrLevelWarn, "Unsupported grant type", ErrInvalidGrantType)
 
 		return model.LoginResponse{}, ErrInvalidGrantType
 	}
 }
 
-const (
-	messageServiceNotFound     = "unknown service client. Service client not found (invalid client_id?)"
-	messageInactiveClient      = "client is inactive"
-	messageInvalidSecret       = "invalid client secret"
-	messageVaultSecretNotFound = "vault secret not found"
-	messageEmptyLoginRequest   = "got empty body in login request"
-)
-
-//nolint:funlen // много проверок аудита.
 func (s *Service) loginWithClientCredentials(ctx context.Context, req model.LoginRequest) (model.LoginResponse, error) {
-	operationLoginWithClientCredentials := fmt.Sprintf("%s.%s", serviceName, "loginWithClientCredentials")
-
-	ctx = internal.WithOperation(ctx, operationLoginWithClientCredentials)
-
-	event := s.auditor.Create(fillCtx(ctx))
-	defer internal.WithPanicRecovery(ctx, event)()
-
-	event.AppendContext(audit.EventContext{
-		"client_id":  req.ClientID,
-		"grant_type": req.GrantType,
-		"scope":      req.Scope,
-	})
+	a := audit.Current(ctx, OperationLogin)
+	a.At("identify_client")
 
 	client, err := s.validateClient(ctx, req.ClientID)
 	if err != nil {
-		if errors.Is(err, ErrInactiveClient) {
-			event.Append(audit.Message(messageInactiveClient))
-			event.WithError(audit.ErrCodeInactiveClient, audit.KindDomain, ErrInactiveClient)
-			event.Append(audit.Level(audit.ErrLevelError))
+		a.NoteCancellation(err)
 
-			return model.LoginResponse{}, ErrInactiveClient
+		switch {
+		case errors.Is(err, ErrInactiveClient):
+			a.Fail(audit.ErrCodeInactiveClient, audit.KindDomain, audit.ErrLevelError, "client is inactive", ErrInactiveClient)
+		case errors.Is(err, db.ErrNotFound):
+			a.Fail(audit.ErrCodeServiceNotFound, audit.KindDomain, audit.ErrLevelError, "unknown service client. Service client not found (invalid client_id?)", db.ErrNotFound)
+		default:
+			a.Fail(audit.ErrCodeServiceUnavailable, audit.KindInfra, audit.ErrLevelError, "Service client registry unavailable", nil)
 		}
-
-		if errors.Is(err, db.ErrNotFound) {
-			event.Append(audit.Message(messageServiceNotFound))
-			event.WithError(audit.ErrCodeServiceNotFound, audit.KindDomain, err)
-			event.Append(audit.Level(audit.ErrLevelError))
-
-			return model.LoginResponse{}, err
-		}
-
-		event.WithError(audit.ErrCodeServiceNotFound, audit.KindInfra, err)
-		event.Append(audit.Level(audit.ErrLevelError))
 
 		return model.LoginResponse{}, err
 	}
 
-	err = s.validateSecret(req.ClientID, req.ClientSecret)
-	if err != nil {
-		if errors.Is(err, ErrInvalidSecret) {
-			event.Append(audit.Message(messageInvalidSecret))
-			event.WithError(audit.ErrCodeInvalidSecret, audit.KindDomain, ErrInvalidSecret)
-			event.Append(audit.Level(audit.ErrLevelWarn))
+	a.At("verify_secret")
 
+	if err := s.validateSecret(req.ClientID, req.ClientSecret); err != nil {
+		a.NoteCancellation(err)
+
+		switch {
+		case errors.Is(err, ErrClientSecretNotFound):
+			a.Fail(audit.ErrCodeVaultSecretNotFound, audit.KindInfra, audit.ErrLevelError, "vault secret not found", ErrClientSecretNotFound)
 			return model.LoginResponse{}, ErrInvalidSecret
+		case errors.Is(err, ErrInvalidSecret):
+			a.Fail(audit.ErrCodeInvalidSecret, audit.KindDomain, audit.ErrLevelWarn, "invalid client secret", ErrInvalidSecret)
+		default:
+			a.Fail(audit.ErrCodeServiceUnavailable, audit.KindInfra, audit.ErrLevelError, "Could not read client secret from Vault", nil)
 		}
-
-		if errors.Is(err, ErrClientSecretNotFound) {
-			event.Append(audit.Message(messageVaultSecretNotFound))
-			event.WithError(audit.ErrCodeVaultSecretNotFound, audit.KindInfra, ErrClientSecretNotFound)
-			event.Append(audit.Level(audit.ErrLevelError))
-
-			return model.LoginResponse{}, ErrInvalidSecret
-		}
-
-		errCode := audit.ErrCodeVaultSecretNotFound
-		if !errors.Is(err, db.ErrNotFound) {
-			errCode = audit.ErrCodeServiceUnavailable
-		}
-
-		event.WithError(errCode, audit.KindInfra, err)
-		event.Append(audit.Message(messageVaultSecretNotFound))
-		event.Append(audit.Level(audit.ErrLevelError))
 
 		return model.LoginResponse{}, err
 	}
+
+	if safeLoginValue(req.ClientID, req.ClientSecret) {
+		a.Context(audit.EventContext{audit.KeyCaller: req.ClientID})
+	}
+
+	a.At("validate_scope")
 
 	scope, err := s.validateAndGetScopes(client.Scopes, string(req.Scope))
 	if err != nil {
-		event.WithError(audit.ErrCodeInvalidScope, audit.KindValidation, ErrInvalidScope)
-
+		a.Fail(audit.ErrCodeInvalidScope, audit.KindValidation, audit.ErrLevelError, "Requested scope is not allowed", ErrInvalidScope)
 		return model.LoginResponse{}, ErrInvalidScope
+	}
+
+	return s.issueToken(a, req, strings.Join(scope, " "), s.generateToken)
+}
+
+func (s *Service) issueToken(a *audit.Attempt, req model.LoginRequest, scope string, sign func(tokenClaims) (string, error)) (model.LoginResponse, error) {
+	a.At("generate_token")
+
+	if safeLoginValue(scope, req.ClientSecret) {
+		a.Context(audit.EventContext{"effective_scope": scope})
 	}
 
 	now := time.Now()
 
-	token, err := s.generateToken(tokenClaims{
-		Scope: strings.Join(scope, " "),
+	token, err := sign(tokenClaims{
+		Scope: scope,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    s.issuer,
 			Subject:   req.ClientID,
@@ -170,9 +169,7 @@ func (s *Service) loginWithClientCredentials(ctx context.Context, req model.Logi
 		},
 	})
 	if err != nil {
-		event.WithError(audit.ErrCodeTokenGenerationFailed, audit.KindInfra, err)
-		event.Append(audit.Level(audit.ErrLevelError))
-
+		a.Fail(audit.ErrCodeTokenGenerationFailed, audit.KindInternal, audit.ErrLevelError, "Could not sign access token", nil)
 		return model.LoginResponse{}, err
 	}
 
@@ -180,7 +177,7 @@ func (s *Service) loginWithClientCredentials(ctx context.Context, req model.Logi
 		AccessToken: token,
 		TokenType:   model.BearerTokenType,
 		ExpiresIn:   int(s.tokenDuration.Seconds()),
-		Scope:       model.Scope(strings.Join(scope, " ")),
+		Scope:       model.Scope(scope),
 	}, nil
 }
 
@@ -251,7 +248,7 @@ func validateScopes(allowed []string, requestedStr string) ([]string, error) {
 	}
 
 	for _, s := range requested {
-		if !hasScope(allowed, s) {
+		if !HasScope(allowed, s) {
 			return nil, fmt.Errorf("invalid_scope: '%s' is not allowed", s)
 		}
 	}
@@ -259,7 +256,9 @@ func validateScopes(allowed []string, requestedStr string) ([]string, error) {
 	return requested, nil
 }
 
-func hasScope(allowed []string, s string) bool {
+// HasScope проверяет полное имя одного разрешения без учёта регистра.
+// При выдаче и проверке JWT написание самих разрешений не меняется.
+func HasScope(allowed []string, s string) bool {
 	for _, a := range allowed {
 		if strings.EqualFold(a, s) {
 			return true

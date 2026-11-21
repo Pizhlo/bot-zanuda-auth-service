@@ -2,7 +2,6 @@ package fga
 
 import (
 	"auth-service/internal/model"
-	"auth-service/internal/service/internal"
 	"auth-service/internal/storage"
 	"auth-service/pkg/audit"
 	"context"
@@ -10,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -31,12 +31,7 @@ type Client struct {
 	storeName          string
 	modelID            string
 	applyModelOnStart  bool
-	auditor            auditor
 	userRepo           userRepo
-}
-
-type auditor interface {
-	Create(ctx context.Context) audit.Event
 }
 
 //go:generate mockgen -source=fga.go -destination=mocks/user_repo_mock.go -package=mocks userRepo
@@ -87,13 +82,6 @@ func WithApplyModelOnStart(apply bool) option {
 	}
 }
 
-// WithAuditor устанавливает сервис для логирования.
-func WithAuditor(auditor auditor) option {
-	return func(c *Client) {
-		c.auditor = auditor
-	}
-}
-
 // WithUserRepo устанавливает репозиторий пользователей.
 func WithUserRepo(userRepo userRepo) option {
 	return func(c *Client) {
@@ -119,10 +107,6 @@ func NewClient(opts ...option) (*Client, error) {
 
 	if c.storeID == "" && c.storeName == "" {
 		return nil, fmt.Errorf("fga: store id or store name is required")
-	}
-
-	if c.auditor == nil {
-		return nil, fmt.Errorf("fga: auditor is required")
 	}
 
 	if c.userRepo == nil {
@@ -358,30 +342,71 @@ var (
 )
 
 const (
-	serviceName             = "fga"
-	operationUpdateResource = "update_resource"
+	// OperationUpdateResource связывает аудит HTTP-запроса и синхронизации в FGA.
+	OperationUpdateResource = "fga.update_resource"
+	stageIdentifyActor      = "identify_actor"
+	stageValidateResource   = "validate_resource"
+
+	stageMapTuples   = "map_tuples"
+	stageWriteTuples = "write_tuples"
 )
+
+// resourceAuditFields сохраняет параметры запроса независимо от результата поиска
+// пользователя. Произвольные строки, атрибуты и ключ идемпотентности не копируются.
+func resourceAuditFields(req model.UpdateResourceRequest) audit.EventContext {
+	fields := audit.EventContext{}
+
+	if req.Resource.ID != uuid.Nil {
+		fields["resource_id"] = req.Resource.ID.String()
+	}
+
+	if req.DecisionID != uuid.Nil {
+		fields["decision_id"] = req.DecisionID.String()
+	}
+
+	switch req.Resource.Type {
+	case model.ResourceTypeSpace, model.ResourceTypeNote, model.ResourceTypeReminder, model.ResourceTypeUser:
+		fields["resource_type"] = string(req.Resource.Type)
+	}
+
+	switch req.Operation {
+	case model.OperationCreate, model.OperationUpdate, model.OperationDelete:
+		fields["resource_operation"] = string(req.Operation)
+	}
+
+	if _, known := model.ChangeTypeToOperation[req.ChangeType]; known {
+		fields["change_type"] = string(req.ChangeType)
+	}
+
+	if req.Relations.Parent.ID != uuid.Nil && req.Relations.Parent.Type == model.ResourceTypeSpace {
+		fields["parent_space_id"] = req.Relations.Parent.ID.String()
+	}
+
+	if req.Relations.Owner.ID != uuid.Nil && req.Relations.Owner.Type == model.ResourceTypeUser {
+		fields["owner_id"] = req.Relations.Owner.ID.String()
+	}
+
+	return fields
+}
 
 // UpdateResource обновляет ресурс в OpenFGA.
 // Если создаваемый ресурс уже существует или удаляемый ресурс не найден, возвращает ошибку ErrResourceAlreadyExistsOrNotFound.
 //
 //nolint:funlen // много строк из-за аудита
 func (c *Client) UpdateResource(ctx context.Context, req model.UpdateResourceRequest) (model.UpdateResourceResponse, error) {
-	operationUpdateResourceName := fmt.Sprintf("%s.%s", serviceName, operationUpdateResource)
+	a := audit.Current(ctx, OperationUpdateResource)
+	if a == nil {
+		return model.UpdateResourceResponse{}, audit.ErrMissingAttempt
+	}
 
-	ctx = internal.WithOperation(ctx, operationUpdateResourceName)
-	ctx = internal.WithServiceName(ctx)
-
-	event := c.auditor.Create(ctx)
-	defer internal.WithPanicRecovery(ctx, event)()
-
-	event.Append(audit.RequestID(req.RequestID.String()))
+	a.Correlate(req.RequestID)
+	a.Context(resourceAuditFields(req))
+	a.At(stageIdentifyActor)
 
 	userID, err := c.userRepo.GetUserIDByTelegramID(ctx, strconv.Itoa(req.TelegramID))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			event.WithError(audit.ErrCodeUserNotFound, audit.KindValidation, err)
-			event.Append(audit.Level(audit.ErrLevelError))
+			a.Fail(audit.ErrCodeUserNotFound, audit.KindValidation, audit.ErrLevelError, "User is not registered", storage.ErrNotFound)
 
 			return model.UpdateResourceResponse{}, &DetailedError{
 				Err:   ErrUserNotFound,
@@ -389,8 +414,8 @@ func (c *Client) UpdateResource(ctx context.Context, req model.UpdateResourceReq
 			}
 		}
 
-		event.WithError(audit.ErrCodeServiceUnavailable, audit.KindInfra, err)
-		event.Append(audit.Level(audit.ErrLevelError))
+		a.NoteCancellation(err)
+		a.Fail(audit.ErrCodeServiceUnavailable, audit.KindInfra, audit.ErrLevelError, "Identity store is unavailable", nil)
 
 		return model.UpdateResourceResponse{}, &DetailedError{
 			Err:   fmt.Errorf("fga: error getting user id by telegram id: %w", err),
@@ -398,26 +423,37 @@ func (c *Client) UpdateResource(ctx context.Context, req model.UpdateResourceReq
 		}
 	}
 
-	ctx = internal.WithUserID(ctx, userID.String())
+	a.Context(audit.EventContext{
+		audit.KeyUserID:  userID.String(),
+		audit.KeySubject: string(model.ResourceTypeUser) + ":" + userID.String(),
+	})
+	a.At(stageValidateResource)
 
 	if err := c.validateRequest(req); err != nil {
-		event.WithError(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, err)
-		event.Append(audit.Level(audit.ErrLevelDebug))
+		var reason error = err
+		if errors.Is(err, errInvalidResourceType) {
+			reason = errInvalidResourceType
+		}
+
+		a.Fail(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, audit.ErrLevelDebug, "Invalid resource update request", reason)
 
 		return model.UpdateResourceResponse{}, err
 	}
 
+	a.At(stageMapTuples)
+
 	fgaRequest, err := toOpenFGAWriteRequest(req)
 	if err != nil {
-		event.WithError(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, err)
-		event.Append(audit.Level(audit.ErrLevelError))
-
 		if errors.Is(err, ErrNoTuplesToWriteOrDelete) {
+			a.Fail(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, audit.ErrLevelError, "Could not map resource update to tuples", ErrNoTuplesToWriteOrDelete)
+
 			return model.UpdateResourceResponse{}, &DetailedError{
 				Err:   ErrNoTuplesToWriteOrDelete,
 				Value: nil,
 			}
 		}
+
+		a.Fail(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, audit.ErrLevelError, "Could not map resource update to tuples", errors.New("unsupported resource operation"))
 
 		return model.UpdateResourceResponse{}, &DetailedError{
 			Err:   fmt.Errorf("convert request to openfga tuples: %w", err),
@@ -427,30 +463,17 @@ func (c *Client) UpdateResource(ctx context.Context, req model.UpdateResourceReq
 
 	writtenTuples, deletedTuples := toModelTuples(fgaRequest.Writes, fgaRequest.Deletes)
 
+	a.At(stageWriteTuples)
+	a.Context(audit.EventContext{audit.KeyAuthorizationModelID: c.modelID})
+
 	_, err = c.fgaClient.Write(ctx).Body(fgaRequest).Options(openFGAClient.ClientWriteOptions{
 		AuthorizationModelId: &c.modelID,
 	}).Execute()
 	if err != nil {
-		if fgaErr, ok := err.(openfga.FgaApiValidationError); ok {
-			if code := fgaErr.ResponseCode(); code == openfga.ERRORCODE_WRITE_FAILED_DUE_TO_INVALID_INPUT {
-				event.WithError(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, err)
-				event.Append(audit.Level(audit.ErrLevelError))
-
-				return model.UpdateResourceResponse{}, &DetailedError{
-					Err:   ErrResourceAlreadyExistsOrNotFound,
-					Value: nil,
-				}
-			}
-		}
-
-		event.WithError(audit.ErrCodeServiceUnavailable, audit.KindInfra, err)
-		event.Append(audit.Level(audit.ErrLevelError))
-
-		return model.UpdateResourceResponse{}, &DetailedError{
-			Err:   fmt.Errorf("write tuples to openfga: %w", err),
-			Value: nil,
-		}
+		return model.UpdateResourceResponse{}, tupleWriteFailure(a, err)
 	}
+
+	a.Context(audit.EventContext{audit.KeyResult: model.ResultApplied})
 
 	return model.UpdateResourceResponse{
 		RequestID:      req.RequestID,
@@ -497,22 +520,23 @@ func (c *Client) validateRequest(req model.UpdateResourceRequest) *DetailedError
 		return c.validateSpaceRequest(req)
 	default:
 		return &DetailedError{
-			Err:   fmt.Errorf("invalid resource type: %s", req.Resource.Type),
+			Err:   fmt.Errorf("%w: %s", errInvalidResourceType, req.Resource.Type),
 			Value: req.Resource.Type,
 		}
 	}
 }
 
 var (
-	ErrOwnerRequired     = errors.New("owner is required")
-	ErrParentRequired    = errors.New("parent is required")
-	ErrChangeTypeInvalid = errors.New("change type is invalid")
-	ErrOperationInvalid  = errors.New("operation is invalid")
-	ErrEventTypeInvalid  = errors.New("event type is invalid")
-	ErrParentNotAllowed  = errors.New("parent is not allowed")
-	ErrResourceEmpty     = errors.New("resource is empty")
-	ErrOwnerTypeInvalid  = errors.New("owner type is invalid: must be user")
-	ErrParentTypeInvalid = errors.New("parent type is invalid: must be space")
+	errInvalidResourceType = errors.New("invalid resource type")
+	ErrOwnerRequired       = errors.New("owner is required")
+	ErrParentRequired      = errors.New("parent is required")
+	ErrChangeTypeInvalid   = errors.New("change type is invalid")
+	ErrOperationInvalid    = errors.New("operation is invalid")
+	ErrEventTypeInvalid    = errors.New("event type is invalid")
+	ErrParentNotAllowed    = errors.New("parent is not allowed")
+	ErrResourceEmpty       = errors.New("resource is empty")
+	ErrOwnerTypeInvalid    = errors.New("owner type is invalid: must be user")
+	ErrParentTypeInvalid   = errors.New("parent type is invalid: must be space")
 )
 
 // validateNoteRequest проверяет запрос на обновление заметки.
@@ -731,4 +755,27 @@ func checkEventType(operation model.Operation, originalEventType string, eventTy
 	}
 
 	return nil
+}
+
+// tupleWriteFailure сохраняет публичный конфликт записи отдельно от сбоя транспорта.
+func tupleWriteFailure(a *audit.Attempt, err error) error {
+	validation, invalid := errors.AsType[openfga.FgaApiValidationError](err)
+	conflict, apiError := errors.AsType[openfga.FgaApiError](err)
+	duplicate := invalid && validation.ResponseCode() == openfga.ERRORCODE_WRITE_FAILED_DUE_TO_INVALID_INPUT
+	aborted := apiError && conflict.ResponseStatusCode() == http.StatusConflict && conflict.ResponseCode() == string(openfga.INTERNALERRORCODE_ABORTED)
+
+	if duplicate {
+		a.Fail(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, audit.ErrLevelError, "OpenFGA rejected the tuple changes", errors.New("write_failed_due_to_invalid_input: tuple already exists or is missing"))
+		return &DetailedError{Err: ErrResourceAlreadyExistsOrNotFound}
+	}
+
+	if aborted {
+		a.Fail(audit.ErrCodeWriteFailedDueToInvalidInput, audit.KindValidation, audit.ErrLevelError, "OpenFGA rejected the tuple changes", errors.New("aborted: tuple transaction conflict"))
+		return &DetailedError{Err: ErrResourceAlreadyExistsOrNotFound}
+	}
+
+	a.NoteCancellation(err)
+	a.Fail(audit.ErrCodeServiceUnavailable, audit.KindInfra, audit.ErrLevelError, "Could not write tuples to OpenFGA", nil)
+
+	return &DetailedError{Err: fmt.Errorf("write tuples to openfga: %w", err)}
 }

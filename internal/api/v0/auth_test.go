@@ -5,12 +5,16 @@ import (
 	"auth-service/internal/model"
 	"auth-service/internal/service/auth"
 	"auth-service/internal/storage"
+	"auth-service/pkg/audit"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/google/uuid"
@@ -284,7 +288,7 @@ func TestAuthHandler_Login(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c := e.NewContext(req, rec)
 
-			err = authHandler.Login(c)
+			err = testAuditMiddleware(t).AuditLogin(authHandler.Login)(c)
 			require.NoError(t, err)
 
 			body := rec.Body.Bytes()
@@ -342,7 +346,7 @@ func TestLoginRequest_InvalidBody(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := e.NewContext(req, rec)
 
-	err = authHandler.Login(c)
+	err = testAuditMiddleware(t).AuditLogin(authHandler.Login)(c)
 	require.NoError(t, err)
 
 	// Пытаемся распарсить ошибку (если она есть).
@@ -354,4 +358,85 @@ func TestLoginRequest_InvalidBody(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Equal(t, "cannot bind request", errResp["error"])
+}
+
+func TestAuditLogin(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		ctxErr error
+		want   string
+	}{
+		{"response failure", nil, "response_write_failed:true"},
+		{"canceled", context.Canceled, "context_error:canceled"},
+		{"deadline", context.DeadlineExceeded, "context_error:deadline_exceeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := t.Context()
+
+			switch tc.ctxErr {
+			case context.Canceled:
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+
+				ctx = canceled
+			case context.DeadlineExceeded:
+				expired, cancel := context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+
+				ctx = expired
+			}
+
+			var out bytes.Buffer
+
+			sink := &captureDecisionAudit{}
+			sender, err := audit.NewSender(audit.WithClient(sink), audit.WithTopic("test"))
+			require.NoError(t, err)
+
+			source := audit.NewAuditor(audit.WithSender(sender), audit.WithDeliveryTimeout(time.Second), audit.WithOutput(&out), audit.WithHook(ConnectionHook))
+			mw := MiddlewareHandler{requestAuditor: source}
+			id := uuid.NewString()
+			r := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(`{"client_secret":"private-922",`))
+			r.Header.Set(echo.HeaderContentType, echo.MIMEApplicationJSON)
+			r.Header.Set(echo.HeaderXRequestID, id)
+			c := echo.New().NewContext(r, brokenDecisionWriter{httptest.NewRecorder()})
+
+			err = mw.AuditLogin((&AuthHandler{}).Login)(c)
+			require.Error(t, err)
+
+			require.Len(t, sink.events, 1)
+			require.True(t, sink.liveWithDeadline)
+			require.NotContains(t, out.String()+string(sink.events[0]), "private")
+			require.Contains(t, out.String(), tc.want)
+			require.Contains(t, out.String(), "response_write_failed:true")
+			require.Contains(t, out.String(), "stage:decode_request")
+
+			var event map[string]any
+			require.NoError(t, json.Unmarshal(sink.events[0], &event))
+			require.Subset(t, event, map[string]any{"status": "failed", "level": "debug", "kind": "validation", "error_code": "VALIDATION_FAILED", "request_id": id, "cause": "cannot bind request"})
+		})
+	}
+}
+
+func TestLoginWithoutEvent(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(req, rec)
+	h := &AuthHandler{}
+
+	require.NoError(t, h.Login(c))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	mw := MiddlewareHandler{requestAuditor: audit.NewAuditor(audit.WithOutput(brokenDecisionWriter{rec}))}
+	err := mw.AuditLogin(func(echo.Context) error {
+		t.Fatal("login called after local audit failure")
+		return nil
+	})(c)
+	require.ErrorIs(t, err, audit.ErrMissingAttempt)
+	require.ErrorIs(t, err, audit.ErrLocalWrite)
 }

@@ -4,7 +4,12 @@ import (
 	"auth-service/internal/model"
 	db "auth-service/internal/storage"
 	"auth-service/internal/storage/vault"
+	"auth-service/pkg/audit"
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,7 +98,24 @@ func TestLogin(t *testing.T) {
 			t.Parallel()
 
 			svc := createTestAuthService(t, []byte("secret"), tt.setupMocks)
-			resp, err := svc.Login(t.Context(), tt.req)
+
+			var output bytes.Buffer
+
+			ctx, attempt, err := audit.Begin(t.Context(), audit.NewAuditor(audit.WithOutput(&output)), OperationLogin, "receive_request")
+			require.NoError(t, err)
+
+			resp, err := svc.Login(ctx, tt.req)
+			attempt.Finish(ctx, &err)
+			require.Equal(t, 1, strings.Count(output.String(), "operation=auth-service.login"))
+			require.NotContains(t, output.String(), tt.req.ClientSecret)
+
+			if err == nil {
+				require.Contains(t, output.String(), "status=completed")
+				require.Contains(t, output.String(), "effective_scope:bot")
+				require.NotContains(t, output.String(), resp.AccessToken)
+			} else {
+				require.Contains(t, output.String(), "error_code=INVALID_GRANT_TYPE")
+			}
 
 			tt.wantErr(t, err)
 			tt.checkWant(t, resp)
@@ -652,6 +674,8 @@ func TestValidateAndGetScopes(t *testing.T) {
 			wantScopes:   []string{"bot", "notes:read"},
 			wantErr:      require.NoError,
 		},
+		{"omitted scope preserves spelling and order", []string{"Read", "BoT"}, "", []string{"Read", "BoT"}, require.NoError},
+		{"preserves requested order and repetitions", []string{"Bot", "READ"}, "Read BOT bot", []string{"Read", "BOT", "bot"}, require.NoError},
 		{
 			name:         "returns requested scopes when all are allowed",
 			clientScopes: []string{"bot", "notes:read", "profile"},
@@ -734,7 +758,7 @@ func TestHasScope(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := hasScope(tt.allowed, tt.scope)
+			got := HasScope(tt.allowed, tt.scope)
 			require.Equal(t, tt.want, got)
 		})
 	}
@@ -789,4 +813,124 @@ func TestParseScopes(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestLoginRequiresAttempt(t *testing.T) {
+	t.Parallel()
+
+	svc := createTestAuthService(t, []byte("test-signing-key"), nil)
+	req := model.LoginRequest{GrantType: model.ClientCredentialsGrantType, ClientID: "bot"}
+
+	_, err := svc.Login(t.Context(), req)
+	require.ErrorIs(t, err, audit.ErrMissingAttempt)
+
+	ctx, attempt, err := audit.Begin(t.Context(), audit.NewAuditor(), audit.OperationFilterNotes, "authenticate")
+	require.NoError(t, err)
+
+	_, err = svc.Login(ctx, req)
+	require.ErrorIs(t, err, audit.ErrMissingAttempt)
+	attempt.Finish(ctx, &err)
+}
+
+type loginPublisher struct{ messages [][]byte }
+
+func (p *loginPublisher) Publish(_ context.Context, _ string, body []byte) error {
+	p.messages = append(p.messages, body)
+	return nil
+}
+
+func TestLoginAudit(t *testing.T) {
+	t.Parallel()
+
+	const secret = "private-login-fixture-817"
+
+	active := model.ServiceClient{ClientID: "bot", IsActive: true, Scopes: []string{"bot"}}
+	outage := errors.New("private-dependency-fixture-456")
+
+	for _, tc := range []struct {
+		name                            string
+		client                          model.ServiceClient
+		dbErr                           error
+		stored                          string
+		vaultErr, public                error
+		code, kind, level, stage, cause string
+	}{
+		{"unknown", model.ServiceClient{}, db.ErrNotFound, "", nil, db.ErrNotFound, "SERVICE_NOT_FOUND", "domain", "error", "identify_client", "not found"},
+		{"inactive", model.ServiceClient{}, nil, "", nil, ErrInactiveClient, "CLIENT_INACTIVE", "domain", "error", "identify_client", "client is inactive"},
+		{"registry", model.ServiceClient{}, outage, "", nil, outage, "SERVICE_UNAVAILABLE", "infra", "error", "identify_client", "Service client registry unavailable"},
+		{"missing", active, nil, "", vault.ErrClientSecretNotFound, ErrInvalidSecret, "VAULT_SECRET_NOT_FOUND", "infra", "error", "verify_secret", "client secret not found in vault"},
+		{"mismatch", active, nil, "private-vault-fixture-933", nil, ErrInvalidSecret, "INVALID_SECRET", "domain", "warn", "verify_secret", "invalid client secret"},
+		{"vault", active, nil, "", outage, outage, "SERVICE_UNAVAILABLE", "infra", "error", "verify_secret", "Could not read client secret from Vault"},
+		{"scope", active, nil, secret, nil, ErrInvalidScope, "INVALID_SCOPE", "validation", "error", "validate_scope", "invalid scope"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			svc := createTestAuthService(t, []byte("private-key-fixture"), func(t *testing.T, m *mockMocks) {
+				t.Helper()
+				m.mockStorage.EXPECT().GetServiceClient(gomock.Any(), "bot").Return(tc.client, tc.dbErr)
+
+				if tc.client.IsActive {
+					m.mockVaultClient.EXPECT().GetClientSecret("bot").Return(tc.stored, tc.vaultErr)
+				}
+			})
+
+			var output bytes.Buffer
+
+			sink := &loginPublisher{}
+			sender, err := audit.NewSender(audit.WithClient(sink), audit.WithTopic("test"))
+			require.NoError(t, err)
+			ctx, attempt, err := audit.Begin(t.Context(), audit.NewAuditor(audit.WithOutput(&output), audit.WithSender(sender)), OperationLogin, "receive_request")
+			require.NoError(t, err)
+
+			_, err = svc.Login(ctx, model.LoginRequest{GrantType: model.ClientCredentialsGrantType, ClientID: "bot", ClientSecret: secret, Scope: "admin"})
+			require.ErrorIs(t, err, tc.public)
+			attempt.Finish(ctx, &err)
+
+			require.Len(t, sink.messages, 1)
+			require.NotContains(t, output.String()+string(sink.messages[0]), "private-")
+			require.Equal(t, 1, strings.Count(output.String(), "status=failed"))
+
+			var event map[string]any
+			require.NoError(t, json.Unmarshal(sink.messages[0], &event))
+			require.Subset(t, event, map[string]any{"operation": OperationLogin, "status": "failed", "level": tc.level, "kind": tc.kind, "error_code": tc.code, "cause": tc.cause})
+			fields := event["context"].(map[string]any)
+			require.Subset(t, fields, map[string]any{"client_id": "bot", "scope": "admin", "grant_type": "client_credentials", "stage": tc.stage})
+			require.Equal(t, tc.public == ErrInvalidScope, fields["caller"] == "bot")
+		})
+	}
+}
+
+func TestIssueToken(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+
+	ctx, a, err := audit.Begin(t.Context(), audit.NewAuditor(audit.WithOutput(&out)), OperationLogin, "receive_request")
+	require.NoError(t, err)
+
+	failure := errors.New("private signing failure")
+
+	_, err = (&Service{}).issueToken(a, model.LoginRequest{}, "bot", func(tokenClaims) (string, error) { return "", failure })
+	require.ErrorIs(t, err, failure)
+	a.Finish(ctx, &err)
+
+	require.Contains(t, out.String(), "error_code=TOKEN_GENERATION_FAILED")
+	require.Contains(t, out.String(), "kind=internal")
+	require.NotContains(t, out.String(), failure.Error())
+}
+
+func TestLoginFields(t *testing.T) {
+	t.Parallel()
+
+	fields := loginFields(model.LoginRequest{ClientID: "a.b.c", GrantType: "bad\nvalue", Scope: "echoSecret", ClientSecret: "echoSecret"})
+
+	require.Empty(t, fields)
+}
+
+func TestSafeLoginValue(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, safeLoginValue("bot admin", ""))
+	require.False(t, safeLoginValue(strings.Repeat("a", 129), ""))
 }
