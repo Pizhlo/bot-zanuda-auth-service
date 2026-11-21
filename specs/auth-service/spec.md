@@ -484,6 +484,10 @@ For an active idempotency reservation:
 
 The service SHALL validate requested scopes against the scopes allowed for the authenticated service client.
 
+Login and JWT verification SHALL compare complete individual scope names case-insensitively using Go `strings.EqualFold`. For example, `BoT` matches `bot`, while `bot_admin`, `superbot` and `bot:read` do not. Comparison SHALL preserve the spelling, order and repetitions of the requested scopes in the response and JWT. When scope is omitted, the registry supplies the original list.
+
+On every protected request the JWT SHALL include the required scope and every scope in it SHALL still be granted to the active client. A change of case alone SHALL NOT invalidate an issued token. Removing any granted scope present in the token SHALL cause rejection, even if `bot` remains granted.
+
 If the `scope` request parameter is omitted, the service SHALL use all scopes allowed for the service client.
 
 If the `scope` request parameter is provided, every requested scope SHALL be included in the service client's allowed scopes.
@@ -587,3 +591,13 @@ They SHALL remain planned until admin identity, admin authentication, resources,
 - THEN the system returns 200 OK
 - AND the response is saved and visible to the user
 - AND the system creates an audit record
+
+## HTTP operation audit
+
+One HTTP owner opens the event before any short circuit and defers finalization. Nested services require the matching live attempt and enrich it via context. A local started record precedes exactly one terminal record. Preserve the first failure's stage, status, level, kind, error_code, safe message and cause before public error mapping. Record subsequent response_write_failed, context_error (canceled or deadline_exceeded) and panic separately. Never log raw dependency errors, credentials, tokens, signing material, bodies or untrusted arbitrary attributes. Log locally before bounded, cancellation-independent best-effort publication under the configured kind and level filters. Delivery diagnostics use the same request_id. Completed domain/info events do not match the normal error queue.
+
+Use one nonzero X-Request-ID UUID or generate a transport UUID. A decoded nonzero resource request_id takes precedence, including on authentication rejection when available. Note filtering and login use transport correlation.
+
+- `auth-service.login` is public. Record safe, bounded requested client_id, grant_type and scope as parameters. Only set caller after secret verification. Record effective_scope after validation. Success finishes at write_response. Decode errors use VALIDATION_FAILED (validation/debug). At validate_request use EMPTY_LOGIN_REQUEST or INVALID_GRANT_TYPE (validation/warn). At identify_client use SERVICE_NOT_FOUND or CLIENT_INACTIVE (domain/error). At verify_secret distinguish INVALID_SECRET (domain/warn) from VAULT_SECRET_NOT_FOUND (infra/error), even though both return the same 401. Registry and Vault outages use SERVICE_UNAVAILABLE (infra/error) at their respective stages. validate_scope uses INVALID_SCOPE (validation/error). generate_token uses TOKEN_GENERATION_FAILED (internal/error).
+- `politics.filter_notes` and `fga.update_resource` keep their operation during authenticate. Use AUTH_TOKEN_EXPIRED for verified expiration and AUTH_TOKEN_INVALID for other JWT verification failures (validation/warn). Distinguish Bearer, signature, format and claim failures without recording values. Distinguish service client and scope rejections from registry outages. Do not emit separate token or user lookup events.
+- Record caller only after client verification and context.user_id only after resolving an internal UUID. Omit unverified identity. Retain space_id and note_ids after decoding and safe causes for membership, note lookup and permission failures. For updates retain nonzero resource_id and decision_id, known resource_type, resource_operation and change_type, typed parent_space_id and owner_id as request metadata, never proof of authorization. Record authorization_model_id for tuple writes. Distinguish duplicate/missing tuples from aborted transactions by safe cause. Do not log raw tuple API responses or idempotency keys.

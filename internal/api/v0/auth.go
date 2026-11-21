@@ -4,6 +4,7 @@ import (
 	"auth-service/internal/model"
 	"auth-service/internal/service/auth"
 	"auth-service/internal/storage"
+	"auth-service/pkg/audit"
 	"context"
 	"errors"
 	"net/http"
@@ -49,17 +50,31 @@ func NewAuthHandler(opts ...authHandlerOption) (*AuthHandler, error) {
 }
 
 // Login проверяет корректность полученных данных и отправляет в ответ JWT-токен.
-func (s *AuthHandler) Login(c echo.Context) error {
+func (s *AuthHandler) Login(c echo.Context) (err error) {
+	ctx := c.Request().Context()
+
+	a := audit.Current(ctx, auth.OperationLogin)
+	if a == nil {
+		return errResponse(c, http.StatusInternalServerError, audit.ErrMissingAttempt)
+	}
+
+	defer recordResponseWriteFailure(a, c.Response(), &err)
+
+	a.At(audit.StageDecodeRequest.String())
+
 	var req model.LoginRequest
 
 	if err := c.Bind(&req); err != nil {
-		logrus.WithError(err).Error("error binding request")
+		a.NoteCancellation(err)
+		a.Fail(audit.ErrCodeValidationFailed, audit.KindValidation, audit.ErrLevelDebug, "Invalid login body", errors.New("cannot bind request"))
+
 		return c.JSON(http.StatusBadRequest, map[string]string{"error": "cannot bind request"})
 	}
 
-	resp, err := s.authSerivce.Login(c.Request().Context(), req)
+	resp, err := s.authSerivce.Login(ctx, req)
 	if err != nil {
-		logrus.WithError(err).Error("error logging in")
+		a.NoteCancellation(err)
+		a.Fail(audit.ErrInternalServerError, audit.KindInternal, audit.ErrLevelError, "Login failed", nil)
 
 		if errors.Is(err, auth.ErrInvalidGrantType) {
 			return errResponse(c, http.StatusBadRequest, err)
@@ -87,6 +102,8 @@ func (s *AuthHandler) Login(c echo.Context) error {
 
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "internal server error"})
 	}
+
+	a.At(audit.StageWriteResponse.String())
 
 	return c.JSON(http.StatusOK, resp)
 }
