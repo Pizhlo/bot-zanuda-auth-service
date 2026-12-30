@@ -48,13 +48,13 @@ Until decision verification is implemented, the service SHALL validate the prese
 
 ## Architecture Principles
 
-The system SHALL log every allow or deny authorization decision for audit.
+The system SHALL open and finish one check_decision audit event per request including early failures. Record verified identities, correlation, time, versions, decision_id, checks_count, allowed_count, denied_count and per-check details by check_id as available. Keep computed outcomes if the single insert fails and include target_is_owner when evaluated.
 
 The system SHALL log authentication, validation, identity-resolution, idempotency, and infrastructure failures without logging secrets.
 
 The system SHALL return authorization decisions as `allow` or `deny` and SHALL NOT delegate authorization decisions to clients.
 
-Completed checks SHALL return result/allow and a reasons array; reasons is empty unless include_reasons is true.
+Clients SHALL submit 1–100 independent checks for one subject. Completed requests SHALL return ordered results with check_id, result/allow and a reasons array per check after saving one complete row with full reasons. No aggregate allow or partial response is permitted. The reasons array is empty unless include_reasons is true.
 
 Reason codes SHALL describe only checks actually performed.
 

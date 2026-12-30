@@ -13,11 +13,11 @@ func decisionFixture() model.CheckDecisionRequest {
 	return model.CheckDecisionRequest{
 		RequestID: uuid.New(),
 		Subject:   model.DecisionSubject{Type: model.ResourceTypeUser, ID: uuid.New()},
-		Resource:  model.DecisionResource{Type: model.ResourceTypeNote, ID: uuid.New()},
-		Action: model.DecisionAction{
-			Name:       model.ActionNameUpdate,
-			Attributes: model.DecisionActionAttributes{FieldMask: []string{"text", "title"}},
-		},
+		Checks: []model.DecisionCheck{{CheckID: "one", Resource: model.DecisionResource{Type: model.ResourceTypeNote, ID: uuid.New()},
+			Action: model.DecisionAction{
+				Name:       model.ActionNameUpdate,
+				Attributes: model.DecisionActionAttributes{FieldMask: []string{"text", "title"}},
+			}}},
 	}
 }
 
@@ -34,25 +34,70 @@ func TestValidateRequest(t *testing.T) {
 	note := model.DecisionResource{ID: uuid.New(), Type: model.ResourceTypeNote}
 	subject := model.DecisionSubject{ID: uuid.New(), Type: model.ResourceTypeUser}
 	request := func(action model.ActionName) model.CheckDecisionRequest {
-		return model.CheckDecisionRequest{RequestID: uuid.New(), Subject: subject, Action: model.DecisionAction{Name: action}, Resource: note}
+		return model.CheckDecisionRequest{RequestID: uuid.New(), Subject: subject, Checks: []model.DecisionCheck{{CheckID: "one", Action: model.DecisionAction{Name: action}, Resource: note}}}
 	}
 
+	read := request(model.ActionNameRead)
+	mixed := request(model.ActionNameRead)
+	mixed.Checks = append(mixed.Checks, model.DecisionCheck{
+		CheckID: "personal", Action: model.DecisionAction{Name: model.ActionNameCreate},
+		Resource: model.DecisionResource{ID: uuid.New(), Type: model.ResourceTypeSpace, Attributes: model.DecisionResourceAttributes{SpaceType: new(model.SpaceKindPersonal)}},
+	})
+	bad := request(model.ActionNameRead)
+	second := request(model.ActionNameUpdate).Checks[0]
+	second.CheckID = "two"
+	bad.Checks = append(bad.Checks, second)
+	first := model.StoredCheck{DecisionCheck: read.Checks[0], CheckedObject: new("note:" + note.ID.String()), CheckedRelation: new("can_view")}
+	personal := model.StoredCheck{DecisionCheck: mixed.Checks[1], CheckedObject: new("user:" + subject.ID.String()), CheckedRelation: new(model.RelationHasPersonalSpace)}
+
 	for _, tc := range []struct {
-		name             string
-		req              model.CheckDecisionRequest
-		object, relation string
-		wantErr          require.ErrorAssertionFunc
+		name    string
+		req     model.CheckDecisionRequest
+		want    []model.StoredCheck
+		wantErr require.ErrorAssertionFunc
 	}{
-		{"valid request", request(model.ActionNameRead), "note:" + note.ID.String(), "can_view", require.NoError},
-		{"invalid DTO", model.CheckDecisionRequest{}, "", "", wantInvalidRequest("validate input")},
-		{"invalid action attributes", request(model.ActionNameUpdate), "", "", wantInvalidRequest("validate action attributes")},
-		{"missing parent space", request(model.ActionNameCreate), "", "", wantInvalidRequest("validate resource attributes")},
-		{"unsupported action", request(model.ActionNameStop), "", "", wantInvalidRequest("resolve authorization target")},
+		{"valid request", read, []model.StoredCheck{first}, require.NoError},
+		{"ordered personal creation", mixed, []model.StoredCheck{first, personal}, require.NoError},
+		{"invalid second", bad, nil, wantInvalidRequest("checks[1].action.attributes.field_mask must be nonempty for update")},
+		{"invalid DTO", model.CheckDecisionRequest{}, nil, wantInvalidRequest("validate input")},
+		{"invalid action attributes", request(model.ActionNameUpdate), nil, wantInvalidRequest("validate action attributes")},
+		{"missing parent space", request(model.ActionNameCreate), nil, wantInvalidRequest("validate resource attributes")},
+		{"unsupported action", request(model.ActionNameStop), nil, wantInvalidRequest("resolve authorization target")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			object, relation, err := validateRequest(tc.req)
+			checks, err := validateRequest(tc.req)
+			tc.wantErr(t, err)
+
+			require.Equal(t, tc.want, checks)
+		})
+	}
+}
+
+func TestValidateOperation(t *testing.T) {
+	t.Parallel()
+
+	req := decisionFixture()
+
+	note := req.Checks[0].Resource
+	for _, tc := range []struct {
+		name             string
+		action           model.ActionName
+		wantErr          require.ErrorAssertionFunc
+		object, relation string
+	}{
+		{"read", model.ActionNameRead, require.NoError, "note:" + note.ID.String(), "can_view"},
+		{"action", model.ActionNameUpdate, wantInvalidRequest("validate action attributes"), "", ""},
+		{"resource", model.ActionNameCreate, wantInvalidRequest("validate resource attributes"), "", ""},
+		{"target", model.ActionNameStop, wantInvalidRequest("resolve authorization target"), "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			item := model.DecisionCheck{Action: model.DecisionAction{Name: tc.action}, Resource: note}
+
+			object, relation, err := validateOperation(item, req.Subject.ID)
 			tc.wantErr(t, err)
 
 			require.Equal(t, tc.object, object)
@@ -77,8 +122,8 @@ func TestResolveTarget(t *testing.T) {
 	spaceOfType := func(kind model.SpaceKind) model.DecisionResource {
 		return model.DecisionResource{ID: resourceID, Type: model.ResourceTypeSpace, Attributes: model.DecisionResourceAttributes{SpaceType: &kind}}
 	}
-	request := func(action model.ActionName, resource model.DecisionResource) model.CheckDecisionRequest {
-		return model.CheckDecisionRequest{Subject: subject, Action: model.DecisionAction{Name: action}, Resource: resource}
+	request := func(action model.ActionName, resource model.DecisionResource) model.DecisionCheck {
+		return model.DecisionCheck{Action: model.DecisionAction{Name: action}, Resource: resource}
 	}
 	noteObject, reminderObject := "note:"+resourceID.String(), "reminder:"+resourceID.String()
 	spaceObject, parentObject := "space:"+resourceID.String(), "space:"+parent.String()
@@ -86,7 +131,7 @@ func TestResolveTarget(t *testing.T) {
 
 	for _, tc := range []struct {
 		name             string
-		req              model.CheckDecisionRequest
+		req              model.DecisionCheck
 		object, relation string
 		wantErr          require.ErrorAssertionFunc
 	}{
@@ -115,7 +160,7 @@ func TestResolveTarget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			object, relation, err := resolveTarget(tc.req)
+			object, relation, err := resolveTarget(tc.req, subject.ID)
 			tc.wantErr(t, err)
 
 			require.Equal(t, tc.object, object)
@@ -127,15 +172,15 @@ func TestResolveTarget(t *testing.T) {
 func TestValidateRequestedSpaceType(t *testing.T) {
 	t.Parallel()
 
-	request := func(resource model.ResourceType, action model.ActionName, kind *model.SpaceKind) model.CheckDecisionRequest {
-		return model.CheckDecisionRequest{Action: model.DecisionAction{Name: action}, Resource: model.DecisionResource{Type: resource, Attributes: model.DecisionResourceAttributes{SpaceType: kind}}}
+	request := func(resource model.ResourceType, action model.ActionName, kind *model.SpaceKind) model.DecisionCheck {
+		return model.DecisionCheck{Action: model.DecisionAction{Name: action}, Resource: model.DecisionResource{Type: resource, Attributes: model.DecisionResourceAttributes{SpaceType: kind}}}
 	}
 	restricted := wantInvalidRequest("space_type is only supported for space:create")
 
 	invalid := wantInvalidRequest("space_type must be shared or personal")
 	for _, tc := range []struct {
 		name    string
-		req     model.CheckDecisionRequest
+		req     model.DecisionCheck
 		wantErr require.ErrorAssertionFunc
 	}{
 		{"shared", request(model.ResourceTypeSpace, model.ActionNameCreate, new(model.SpaceKindShared)), require.NoError},
@@ -160,15 +205,15 @@ func TestValidateResourceAttributes(t *testing.T) {
 	t.Parallel()
 
 	parent := uuid.New()
-	request := func(resource model.ResourceType, action model.ActionName, id *uuid.UUID) model.CheckDecisionRequest {
-		return model.CheckDecisionRequest{Action: model.DecisionAction{Name: action}, Resource: model.DecisionResource{Type: resource, Attributes: model.DecisionResourceAttributes{SpaceID: id}}}
+	request := func(resource model.ResourceType, action model.ActionName, id *uuid.UUID) model.DecisionCheck {
+		return model.DecisionCheck{Action: model.DecisionAction{Name: action}, Resource: model.DecisionResource{Type: resource, Attributes: model.DecisionResourceAttributes{SpaceID: id}}}
 	}
 	missing := wantInvalidRequest("space_id is required")
 
 	invalid := wantInvalidRequest("space_id must be a nonzero UUID")
 	for _, tc := range []struct {
 		name    string
-		req     model.CheckDecisionRequest
+		req     model.DecisionCheck
 		wantErr require.ErrorAssertionFunc
 	}{
 		{"read without optional parent", request(model.ResourceTypeNote, model.ActionNameRead, nil), require.NoError},
@@ -195,8 +240,8 @@ func TestValidateResourceAttributes(t *testing.T) {
 func TestValidateActionAttributes(t *testing.T) {
 	t.Parallel()
 
-	request := func(resource model.ResourceType, action model.ActionName, fields []string, role *string) model.CheckDecisionRequest {
-		return model.CheckDecisionRequest{Resource: model.DecisionResource{Type: resource}, Action: model.DecisionAction{Name: action, Attributes: model.DecisionActionAttributes{FieldMask: fields, Role: role}}}
+	request := func(resource model.ResourceType, action model.ActionName, fields []string, role *string) model.DecisionCheck {
+		return model.DecisionCheck{Resource: model.DecisionResource{Type: resource}, Action: model.DecisionAction{Name: action, Attributes: model.DecisionActionAttributes{FieldMask: fields, Role: role}}}
 	}
 	mask := []string{"title"}
 	member, note := model.ResourceTypeMember, model.ResourceTypeNote
@@ -207,7 +252,7 @@ func TestValidateActionAttributes(t *testing.T) {
 
 	for _, tc := range []struct {
 		name    string
-		req     model.CheckDecisionRequest
+		req     model.DecisionCheck
 		wantErr require.ErrorAssertionFunc
 	}{
 		{"update with mask", request(note, model.ActionNameUpdate, mask, nil), require.NoError},
@@ -273,7 +318,7 @@ func TestRecordRelation(t *testing.T) {
 		t.Run(string(tt.kind)+"/"+string(tt.action), func(t *testing.T) {
 			t.Parallel()
 
-			r := model.CheckDecisionRequest{Resource: model.DecisionResource{Type: tt.kind}, Action: model.DecisionAction{Name: tt.action}}
+			r := model.DecisionCheck{Resource: model.DecisionResource{Type: tt.kind}, Action: model.DecisionAction{Name: tt.action}}
 
 			require.Equal(t, tt.want, recordRelation(r))
 		})

@@ -1,0 +1,46 @@
+{
+  "request_id": "0c4db9fc-d6ec-47f2-a9af-ef4731a4f6b6",
+  "subject": {
+    "type": "user",
+    "id": "5b455ab4-1f63-40f6-83c8-302db5a61c73"
+  },
+  "checks": [
+    {
+      "check_id": "read-note",
+      "action": {
+        "name": "read"
+      },
+      "resource": {
+        "type": "note",
+        "id": "89a04b2d-6c4c-4d53-a8e5-f0786539d2a0"
+      }
+    },
+    {
+      "check_id": "read-reminder",
+      "action": {
+        "name": "read"
+      },
+      "resource": {
+        "type": "reminder",
+        "id": "ea53e7b6-7f98-4cd2-bb96-b16a7546e2e4"
+      }
+    },
+    {
+      "check_id": "stop-reminder",
+      "action": {
+        "name": "stop"
+      },
+      "resource": {
+        "type": "reminder",
+        "id": "ea53e7b6-7f98-4cd2-bb96-b16a7546e2e4"
+      }
+    }
+  ],
+  "context": {
+    "service": "web-server"
+  },
+  "options": {
+    "include_reasons": false,
+    "consistency": "higher_consistency"
+  }
+}

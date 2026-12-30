@@ -106,6 +106,12 @@ type traffic struct {
 // Записываем запрос до ответа OpenFGA, в том числе неуспешную попытку write.
 func observe(t *testing.T) *traffic {
 	t.Helper()
+	return observeBatch(t, 0)
+}
+
+func observeBatch(t *testing.T, failAt int) *traffic {
+	t.Helper()
+	batches := 0
 	upstream, err := url.Parse(fgaURL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
@@ -126,7 +132,17 @@ func observe(t *testing.T) *traffic {
 		}
 		capture.mu.Lock()
 		capture.calls = append(capture.calls, call{r.URL.Path, body})
+		batch := strings.HasSuffix(r.URL.Path, "/batch-check")
+		if batch {
+			batches++
+		}
+		fail := batch && batches == failAt
 		capture.mu.Unlock()
+		if fail {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"result":{}}`)
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(data))
 		proxy.ServeHTTP(w, r)
 	}))

@@ -153,7 +153,7 @@ func login(t *testing.T) string {
 
 func (f *fixture) body(action, kind, id string, resource, attrs object) object {
 	return object{"request_id": uuid.NewString(), "subject": object{"type": "user", "id": f.owner},
-		"action": object{"name": action, "attributes": attrs}, "resource": object{"type": kind, "id": id, "attributes": resource},
+		"checks":  []object{{"check_id": "one", "action": object{"name": action, "attributes": attrs}, "resource": object{"type": kind, "id": id, "attributes": resource}}},
 		"options": object{"include_reasons": true},
 		"context": object{"client": "untrusted", "service": "untrusted", "ip": "192.0.2.1", "time": "2001-01-01T00:00:00Z"}}
 }
@@ -165,8 +165,17 @@ func (f *fixture) check(t *testing.T, token string, body object, status int) obj
 	require.Equal(t, body["request_id"], out["request_id"])
 	require.Equal(t, body["request_id"], headers.Get("X-Request-ID"))
 	if status == 200 {
-		require.Contains(t, []string{"allow", "deny"}, out["result"])
-		require.Equal(t, out["result"] == "allow", out["allow"])
+		require.NotContains(t, out, "allow")
+		require.NotContains(t, out, "result")
+		results := out["results"].([]any)
+		checks := body["checks"].([]object)
+		require.Len(t, results, len(checks))
+		for i, raw := range results {
+			item := raw.(object)
+			require.Equal(t, checks[i]["check_id"], item["check_id"])
+			require.Contains(t, []string{"allow", "deny"}, item["result"])
+			require.Equal(t, item["result"] == "allow", item["allow"])
+		}
 		require.Equal(t, f.store.model, out["meta"].(object)["authorization_model_id"])
 	}
 	return out

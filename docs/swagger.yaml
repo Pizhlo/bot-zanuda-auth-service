@@ -35,47 +35,44 @@ definitions:
   auth-service_internal_model.CheckDecisionRequest:
     additionalProperties: false
     properties:
-      action:
-        $ref: '#/definitions/auth-service_internal_model.DecisionAction'
+      checks:
+        items:
+          $ref: '#/definitions/auth-service_internal_model.DecisionCheck'
+        maxItems: 100
+        minItems: 1
+        type: array
       context:
         $ref: '#/definitions/auth-service_internal_model.DecisionContext'
       options:
         $ref: '#/definitions/auth-service_internal_model.DecisionOptions'
       request_id:
         type: string
-      resource:
-        $ref: '#/definitions/auth-service_internal_model.DecisionResource'
       subject:
         $ref: '#/definitions/auth-service_internal_model.DecisionSubject'
     required:
-    - action
+    - checks
     - request_id
-    - resource
     - subject
     type: object
   auth-service_internal_model.CheckDecisionResponse:
     properties:
-      allow:
-        type: boolean
       decision_id:
         type: string
       meta:
         $ref: '#/definitions/auth-service_internal_model.DecisionMeta'
-      reasons:
-        items:
-          $ref: '#/definitions/auth-service_internal_model.DecisionReason'
-        type: array
       request_id:
         type: string
-      result:
-        type: string
+      results:
+        items:
+          $ref: '#/definitions/auth-service_internal_model.DecisionResult'
+        maxItems: 100
+        minItems: 1
+        type: array
     required:
-    - allow
     - decision_id
     - meta
-    - reasons
     - request_id
-    - result
+    - results
     type: object
   auth-service_internal_model.Consistency:
     enum:
@@ -109,6 +106,23 @@ definitions:
         - admin
         type: string
     type: object
+  auth-service_internal_model.DecisionCheck:
+    additionalProperties: false
+    properties:
+      action:
+        $ref: '#/definitions/auth-service_internal_model.DecisionAction'
+      check_id:
+        pattern: '^[A-Za-z0-9-]{1,36}$'
+        maxLength: 36
+        minLength: 1
+        type: string
+      resource:
+        $ref: '#/definitions/auth-service_internal_model.DecisionResource'
+    required:
+    - action
+    - check_id
+    - resource
+    type: object
   auth-service_internal_model.DecisionContext:
     additionalProperties: false
     properties:
@@ -125,24 +139,18 @@ definitions:
     type: object
   auth-service_internal_model.DecisionMeta:
     properties:
-      action:
-        $ref: '#/definitions/auth-service_internal_model.ActionName'
       authorization_model_id:
         type: string
       latency_ms:
         type: integer
       policy_version:
         type: string
-      resource:
-        type: string
       subject:
         type: string
     required:
-    - action
     - authorization_model_id
     - latency_ms
     - policy_version
-    - resource
     - subject
     type: object
   auth-service_internal_model.DecisionOptions:
@@ -200,6 +208,28 @@ definitions:
         enum:
         - shared
         - personal
+    type: object
+  auth-service_internal_model.DecisionResult:
+    properties:
+      allow:
+        type: boolean
+      check_id:
+        pattern: '^[A-Za-z0-9-]{1,36}$'
+        type: string
+      reasons:
+        items:
+          $ref: '#/definitions/auth-service_internal_model.DecisionReason'
+        type: array
+      result:
+        enum:
+        - allow
+        - deny
+        type: string
+    required:
+    - allow
+    - check_id
+    - reasons
+    - result
     type: object
   auth-service_internal_model.DecisionSubject:
     additionalProperties: false
@@ -314,11 +344,12 @@ paths:
     post:
       consumes:
       - application/json
-      description: Проверка отношений и всей маски полей с сохранением решения в PostgreSQL.
-        Deny возвращается с HTTP 200. При include_reasons причины содержат проверенные
-        relation/object/subject и имена запрошенных полей. Ошибка 400 указывает в
-        message проблемный заголовок или JSON-путь и ограничение, включая ошибки UUID
-        и типов.
+      description: Общие subject, context и options. Для одного действия передайте
+        массив из одного элемента. Результаты идут в исходном порядке. Проверка отношений
+        и всей маски полей с сохранением решения в PostgreSQL. Deny возвращается с
+        HTTP 200. При include_reasons причины содержат проверенные relation/object/subject
+        и имена запрошенных полей. Ошибка 400 указывает в message проблемный заголовок
+        или JSON-путь и ограничение, включая ошибки UUID и типов.
       parameters:
       - description: UUID для корреляции отказа до чтения тела
         in: header
@@ -329,7 +360,7 @@ paths:
         name: X-Telegram-User-Id
         required: true
         type: string
-      - description: Одно действие
+      - description: Массив checks с уникальными check_id
         in: body
         name: request
         required: true
@@ -368,7 +399,7 @@ paths:
             $ref: '#/definitions/auth-service_internal_api_internal_response.DecisionErrorBody'
       security:
       - BearerAuth: []
-      summary: Проверить одно действие
+      summary: Проверить от 1 до 100 независимых действий
       tags:
       - decisions
   /api/v0/health:

@@ -28,8 +28,8 @@ func validationRequest() model.CheckDecisionRequest {
 	return model.CheckDecisionRequest{
 		RequestID: uuid.New(),
 		Subject:   model.DecisionSubject{Type: model.ResourceTypeUser, ID: uuid.New()},
-		Action:    model.DecisionAction{Name: model.ActionNameDelete},
-		Resource:  model.DecisionResource{Type: model.ResourceTypeSpace, ID: uuid.New()},
+		Checks: []model.DecisionCheck{{CheckID: "one", Action: model.DecisionAction{Name: model.ActionNameDelete},
+			Resource: model.DecisionResource{Type: model.ResourceTypeSpace, ID: uuid.New()}}},
 	}
 }
 
@@ -62,9 +62,9 @@ func TestCheckDecision(t *testing.T) {
 		{"body above one MiB", withAudit, io.MultiReader(strings.NewReader(strings.Repeat(" ", 1<<20)), bytes.NewReader(raw)), respond(nil), http.StatusOK, map[string]any{"request_id": input.RequestID.String()}},
 		{"invalid JSON", withAudit, strings.NewReader("{"), noCall, http.StatusBadRequest, map[string]any{"message": "body contains incomplete JSON"}},
 		{"read error", withAudit, iotest.ErrReader(errors.New("private transport error")), noCall, http.StatusBadRequest, map[string]any{"message": "body could not be read"}},
-		{"ambiguous action", withAudit, strings.NewReader(strings.Replace(string(raw), `"name":"delete"`, `"name":"delete","name":"read"`, 1)), noCall, http.StatusBadRequest, map[string]any{"error_code": "invalid_request", "request_id": input.RequestID.String(), "message": "action.name must appear only once"}},
+		{"ambiguous action", withAudit, strings.NewReader(strings.Replace(string(raw), `"name":"delete"`, `"name":"delete","name":"read"`, 1)), noCall, http.StatusBadRequest, map[string]any{"error_code": "invalid_request", "request_id": input.RequestID.String(), "message": "checks[0].action.name must appear only once"}},
 		{"noncanonical object", withAudit, strings.NewReader(strings.Replace(string(raw), `"subject":`, `"Subject":`, 1)), noCall, http.StatusBadRequest, map[string]any{"error_code": "invalid_request", "request_id": input.RequestID.String(), "message": "body contains an unknown field"}},
-		{"empty target", withAudit, strings.NewReader(strings.Replace(string(raw), input.Resource.ID.String(), "", 1)), noCall, http.StatusBadRequest, map[string]any{"message": "resource.id must be a nonzero UUID"}},
+		{"empty target", withAudit, strings.NewReader(strings.Replace(string(raw), input.Checks[0].Resource.ID.String(), "", 1)), noCall, http.StatusBadRequest, map[string]any{"message": "checks[0].resource.id must be a nonzero UUID"}},
 		{"invalid service request", withAudit, bytes.NewReader(raw), respond(model.InvalidDecisionRequest("X-Telegram-User-Id header is required")), http.StatusBadRequest, map[string]any{"message": "X-Telegram-User-Id header is required"}},
 		{"database unavailable", withAudit, bytes.NewReader(raw), respond(decision.ErrDecisionStoreUnavailable), http.StatusServiceUnavailable, map[string]any{"request_id": input.RequestID.String(), "error_code": "decision_store_unavailable"}},
 	} {

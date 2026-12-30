@@ -8,12 +8,21 @@ type DecisionRecord struct {
 	RequestID            uuid.UUID
 	ClientID             string
 	SubjectID            uuid.UUID
-	Action               DecisionAction
-	Resource             DecisionResource
-	CheckedObject        *string // Оба поля равны nil, если операция не требует проверки в OpenFGA.
-	CheckedRelation      *string
-	Result               string
-	Reasons              []DecisionReason
+	Checks               []StoredCheck
 	PolicyVersion        string
 	AuthorizationModelID string
+}
+
+// StoredCheck хранит полные причины независимо от настроек выдачи.
+type StoredCheck struct {
+	DecisionCheck
+	CheckedObject   *string          `json:"checked_object"`
+	CheckedRelation *string          `json:"checked_relation"`
+	Result          string           `json:"result"`
+	Reasons         []DecisionReason `json:"reasons"`
+}
+
+// RelationCheck задаёт одну пару для серверного BatchCheck OpenFGA.
+type RelationCheck struct {
+	ID, User, Relation, Object string
 }

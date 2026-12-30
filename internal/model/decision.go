@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"slices"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -97,15 +97,22 @@ type DecisionOptions struct {
 	Consistency    *Consistency `json:"consistency,omitempty" enums:"higher_consistency,minimize_latency" default:"higher_consistency"`
 }
 
-// CheckDecisionRequest — отдельный от синхронизации контракт проверки одной операции.
-// RequestID служит корреляции: повтор запроса вычисляет новое решение и новый DecisionID.
+// DecisionCheck связывает действие с клиентским идентификатором внутри запроса.
+type DecisionCheck struct {
+	CheckID  string           `json:"check_id" validate:"required" minLength:"1" maxLength:"36"`
+	Action   DecisionAction   `json:"action" validate:"required"`
+	Resource DecisionResource `json:"resource" validate:"required"`
+}
+
+var checkIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,36}$`)
+
+// CheckDecisionRequest проверяет независимые действия одного пользователя.
 type CheckDecisionRequest struct {
-	RequestID uuid.UUID        `json:"request_id" validate:"required"`
-	Subject   DecisionSubject  `json:"subject" validate:"required"`
-	Action    DecisionAction   `json:"action" validate:"required"`
-	Resource  DecisionResource `json:"resource" validate:"required"`
-	Context   DecisionContext  `json:"context,omitempty"`
-	Options   DecisionOptions  `json:"options,omitempty"`
+	RequestID uuid.UUID       `json:"request_id" validate:"required"`
+	Subject   DecisionSubject `json:"subject" validate:"required"`
+	Checks    []DecisionCheck `json:"checks" validate:"required,min=1,max=100"`
+	Context   DecisionContext `json:"context,omitempty"`
+	Options   DecisionOptions `json:"options,omitempty"`
 }
 
 // DecisionReason объясняет подтверждённый этап решения: отношение, поля или защитный запрет.
@@ -117,27 +124,28 @@ type DecisionReason struct {
 	Message string `json:"message" validate:"required"`
 }
 
-// DecisionMeta связывает результат с доверенным пользователем, запрошенным объектом
-// и фактически использованными версиями правил. Resource не подменяется parent-объектом.
+// DecisionMeta содержит общие параметры вычисления набора.
 // LatencyMS измеряет вычисление решения до доставки аудита.
 type DecisionMeta struct {
-	Subject              string     `json:"subject" validate:"required"`
-	Action               ActionName `json:"action" validate:"required"`
-	Resource             string     `json:"resource" validate:"required"`
-	PolicyVersion        string     `json:"policy_version" validate:"required"`
-	AuthorizationModelID string     `json:"authorization_model_id" validate:"required"`
-	LatencyMS            int64      `json:"latency_ms" validate:"required"`
+	Subject              string `json:"subject" validate:"required"`
+	PolicyVersion        string `json:"policy_version" validate:"required"`
+	AuthorizationModelID string `json:"authorization_model_id" validate:"required"`
+	LatencyMS            int64  `json:"latency_ms" validate:"required"`
 }
 
-// CheckDecisionResponse возвращается с HTTP 200 как для allow, так и для deny.
-// Result и Allow согласованы, Reasons всегда массив. Ошибки проверки имеют отдельное тело
-// без решения; DecisionID не является токеном разрешения на последующую запись.
+// DecisionResult содержит исход одной проверки. Reasons всегда массив.
+type DecisionResult struct {
+	CheckID string           `json:"check_id" validate:"required"`
+	Result  string           `json:"result" validate:"required" enums:"allow,deny"`
+	Allow   bool             `json:"allow" validate:"required"`
+	Reasons []DecisionReason `json:"reasons" validate:"required"`
+}
+
+// CheckDecisionResponse возвращается только после сохранения всего набора.
 type CheckDecisionResponse struct {
 	RequestID  uuid.UUID        `json:"request_id" validate:"required"`
 	DecisionID uuid.UUID        `json:"decision_id" validate:"required"`
-	Result     string           `json:"result" validate:"required"`
-	Allow      bool             `json:"allow" validate:"required"`
-	Reasons    []DecisionReason `json:"reasons" validate:"required"`
+	Results    []DecisionResult `json:"results" validate:"required,min=1,max=100"`
 	Meta       DecisionMeta     `json:"meta" validate:"required"`
 }
 
@@ -182,10 +190,6 @@ func (r CheckDecisionRequest) Validate() error {
 		return fmt.Errorf("validate decision identifiers: %w", err)
 	}
 
-	if slices.ContainsFunc(r.Action.Attributes.FieldMask, func(field string) bool { return strings.TrimSpace(field) == "" }) {
-		return InvalidDecisionRequest("action.attributes.field_mask must contain nonempty field names")
-	}
-
 	if r.Options.Consistency != nil && *r.Options.Consistency != HigherConsistency && *r.Options.Consistency != MinimizeLatency {
 		return InvalidDecisionRequest("options.consistency must be higher_consistency or minimize_latency")
 	}
@@ -210,12 +214,55 @@ func (r CheckDecisionRequest) validateIdentifiers() error {
 		return InvalidDecisionRequest("subject.id must be a nonzero UUID")
 	}
 
+	if r.Subject.Type != ResourceTypeUser {
+		return InvalidDecisionRequest("subject.type must be user")
+	}
+
+	if len(r.Checks) < 1 || len(r.Checks) > 100 {
+		return InvalidDecisionRequest("checks must contain 1 to 100 items")
+	}
+
+	seen := make(map[string]bool, len(r.Checks))
+	for i, c := range r.Checks {
+		if !checkIDPattern.MatchString(c.CheckID) {
+			return InvalidDecisionRequest(fmt.Sprintf("checks[%d].check_id must match ^[A-Za-z0-9-]{1,36}$", i))
+		}
+
+		if seen[c.CheckID] {
+			return InvalidDecisionRequest(fmt.Sprintf("checks[%d].check_id must be unique", i))
+		}
+
+		seen[c.CheckID] = true
+		if err := c.validate(); err != nil {
+			return IndexedDecisionError(i, err)
+		}
+	}
+
+	return nil
+}
+
+// IndexedDecisionError добавляет индекс только к безопасному объяснению.
+func IndexedDecisionError(i int, err error) error {
+	if v, ok := errors.AsType[*DecisionValidationError](err); ok {
+		return fmt.Errorf("%w: %w", InvalidDecisionRequest(fmt.Sprintf("checks[%d].%s", i, v.Error())), err)
+	}
+
+	return err
+}
+
+func (r DecisionCheck) validate() error {
 	if r.Resource.ID == uuid.Nil {
 		return InvalidDecisionRequest("resource.id must be a nonzero UUID")
 	}
 
-	if r.Subject.Type != ResourceTypeUser {
-		return InvalidDecisionRequest("subject.type must be user")
+	for i, field := range r.Action.Attributes.FieldMask {
+		if strings.TrimSpace(field) == "" {
+			return InvalidDecisionRequest("action.attributes.field_mask must contain nonempty field names")
+		}
+
+		if strings.ContainsRune(field, '\x00') {
+			return InvalidDecisionRequest(fmt.Sprintf("action.attributes.field_mask[%d] must not contain U+0000", i))
+		}
 	}
 
 	if strings.TrimSpace(string(r.Action.Name)) == "" {

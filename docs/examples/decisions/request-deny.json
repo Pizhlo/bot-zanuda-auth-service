@@ -7,23 +7,28 @@
       "telegram_user_id": "123456789"
     }
   },
-  "action": {
-    "name": "update",
-    "attributes": {
-      "field_mask": [
-        "text",
-        "title",
-        "timestamp"
-      ]
+  "checks": [
+    {
+      "check_id": "edit-note",
+      "action": {
+        "name": "update",
+        "attributes": {
+          "field_mask": [
+            "text",
+            "title",
+            "timestamp"
+          ]
+        }
+      },
+      "resource": {
+        "type": "note",
+        "id": "89a04b2d-6c4c-4d53-a8e5-f0786539d2a0",
+        "attributes": {
+          "space_id": "db2483d1-c55d-4684-ad48-8ed4ab382015"
+        }
+      }
     }
-  },
-  "resource": {
-    "type": "note",
-    "id": "89a04b2d-6c4c-4d53-a8e5-f0786539d2a0",
-    "attributes": {
-      "space_id": "db2483d1-c55d-4684-ad48-8ed4ab382015"
-    }
-  },
+  ],
   "context": {
     "service": "web-server",
     "client": "telegram-bot",

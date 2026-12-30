@@ -2,7 +2,12 @@ package fga
 
 import (
 	"context"
+	"encoding/json"
 	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,4 +100,246 @@ func expectCheckTimeout(t *testing.T, api *mocks.MockSdkClient, stub *checkReque
 
 		return stub
 	})
+}
+
+func TestBatchCheck(t *testing.T) {
+	t.Parallel()
+
+	const id = "01M78NFD09D1V5X8KYWX3AZDEG"
+
+	queries := []model.RelationCheck{
+		{ID: "a", User: "user:u", Object: "note:n", Relation: "can_view"},
+		{ID: "b", User: "user:u", Object: "note:m", Relation: "can_view"},
+	}
+	invalid := func(message string) require.ErrorAssertionFunc {
+		return func(t require.TestingT, err error, _ ...any) { require.ErrorContains(t, err, message) }
+	}
+
+	badResult, ambiguous := invalid("invalid batch result"), invalid("ambiguous batch response")
+	for _, tc := range []struct {
+		name, body string
+		want       []bool
+		wantErr    require.ErrorAssertionFunc
+	}{
+		{"reversed", `{"result":{"b":{"allowed":false},"a":{"allowed":true}}}`, []bool{true, false}, require.NoError},
+		{"missing", `{"result":{"a":{"allowed":false}}}`, nil, invalid("unexpected batch result count")},
+		{"unexpected", `{"result":{"a":{"allowed":false},"c":{"allowed":true}}}`, nil, badResult},
+		{"ambiguous", `{"result":{"a":{"allowed":false},"a":{"allowed":true},"b":{"allowed":true}}}`, nil, ambiguous},
+		{"missing boolean", `{"result":{"a":{},"b":{"allowed":true}}}`, nil, badResult},
+		{"item error", `{"result":{"a":{"allowed":false,"error":{"message":"failed"}},"b":{"allowed":true}}}`, nil, badResult},
+		{"noncanonical error", `{"result":{"a":{"allowed":true,"error":{"message":"failed"},"Error":null},"b":{"allowed":false}}}`, nil, ambiguous},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var sent openfga.BatchCheckRequest
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := json.NewDecoder(r.Body).Decode(&sent); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+			api, err := sdk.NewSdkClient(batchClientConfig(server.URL, id))
+			require.NoError(t, err)
+
+			c := Client{fgaClient: api, modelID: id, requestTimeout: time.Second}
+
+			got, err := c.BatchCheck(t.Context(), queries, model.MinimizeLatency)
+			tc.wantErr(t, err)
+
+			server.Close()
+			require.Equal(t, tc.want, got)
+			require.Equal(t, id, sent.GetAuthorizationModelId())
+			require.Equal(t, openfga.CONSISTENCYPREFERENCE_MINIMIZE_LATENCY, sent.GetConsistency())
+			require.Len(t, sent.Checks, len(queries))
+
+			for i, q := range queries {
+				require.Equal(t, q.ID, sent.Checks[i].CorrelationId)
+				require.Equal(t, q.Object, sent.Checks[i].TupleKey.Object)
+			}
+		})
+	}
+}
+
+func TestBatchCheck_InvalidInput(t *testing.T) {
+	t.Parallel()
+
+	queries := []model.RelationCheck{{ID: "a"}, {ID: "b"}}
+
+	for _, tc := range []struct {
+		name    string
+		input   []model.RelationCheck
+		mode    model.Consistency
+		message string
+	}{
+		{"empty ID", []model.RelationCheck{{}}, model.HigherConsistency, "ambiguous batch correlation"},
+		{"duplicate ID", []model.RelationCheck{queries[0], queries[0]}, model.HigherConsistency, "ambiguous batch correlation"},
+		{"bad consistency", queries, "unknown", "unsupported consistency"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := Client{fgaClient: mocks.NewMockSdkClient(gomock.NewController(t)), requestTimeout: time.Second}
+
+			got, err := c.BatchCheck(t.Context(), tc.input, tc.mode)
+			require.ErrorContains(t, err, tc.message)
+
+			require.Nil(t, got)
+		})
+	}
+}
+
+func TestBatchCheck_Transport(t *testing.T) {
+	t.Parallel()
+
+	const id = "01M78NFD09D1V5X8KYWX3AZDEG"
+
+	queries := []model.RelationCheck{
+		{ID: "a", User: "user:u", Object: "note:n", Relation: "can_view"},
+		{ID: "b", User: "user:u", Object: "note:m", Relation: "can_view"},
+	}
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	api, err := sdk.NewSdkClient(batchClientConfig(server.URL, id))
+	require.NoError(t, err)
+
+	c := Client{fgaClient: api, modelID: id, requestTimeout: time.Second}
+
+	got, err := c.BatchCheck(t.Context(), queries, model.HigherConsistency)
+	require.ErrorContains(t, err, "batch check:")
+
+	var transport *net.OpError
+	require.ErrorAs(t, err, &transport)
+	require.Equal(t, "dial", transport.Op)
+
+	require.Nil(t, got)
+}
+
+func TestConsistencyPreference(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		mode    model.Consistency
+		want    openfga.ConsistencyPreference
+		wantErr require.ErrorAssertionFunc
+	}{
+		{model.HigherConsistency, openfga.CONSISTENCYPREFERENCE_HIGHER_CONSISTENCY, require.NoError},
+		{model.MinimizeLatency, openfga.CONSISTENCYPREFERENCE_MINIMIZE_LATENCY, require.NoError},
+		{"unknown", "", func(t require.TestingT, err error, _ ...any) {
+			require.EqualError(t, err, "unsupported consistency: unknown")
+		}},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			t.Parallel()
+
+			got, err := consistencyPreference(tc.mode)
+			tc.wantErr(t, err)
+
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestBatchTransportRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, path, body string
+		status           int
+		reject           bool
+	}{
+		{"restore body", "/batch-check", `{"result":{}}`, 200, false},
+		{"malformed", "/batch-check", "{", 200, true},
+		{"other path", "/check", "{}", 200, false},
+		{"server error", "/batch-check", "unavailable", 503, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(server.Close)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+tc.path, nil)
+			require.NoError(t, err)
+
+			transport := batchTransport{http.DefaultTransport}
+
+			resp, err := transport.RoundTrip(req)
+			if tc.reject {
+				require.EqualError(t, err, "ambiguous batch response")
+				require.Nil(t, resp)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			defer func() { require.NoError(t, resp.Body.Close()) }()
+
+			require.Equal(t, tc.status, resp.StatusCode)
+			got, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+
+			require.Equal(t, tc.body, string(got))
+		})
+	}
+}
+
+func TestUniqueBatchObject(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"result":{"A":{},"a":{}}}`, true},
+		{`{"result":{"a":{},"a":{}}}`, false},
+		{`{"result":[]}`, false},
+		{`{"result":{`, false},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			t.Parallel()
+
+			got := uniqueBatchObject(json.NewDecoder(strings.NewReader(tc.body)), 0)
+
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestValidBatchValue(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		depth     int
+		key, body string
+		want      bool
+	}{
+		{0, "result", "{}", true}, {0, "Result", "{}", false},
+		{1, "ERROR", "{}", true}, {2, "allowed", "true", true}, {2, "Allowed", "true", false},
+		{2, "error", "null", true}, {2, "eRrOr", "null", false}, {2, "error", "{", false},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			t.Parallel()
+
+			got := validBatchValue(json.NewDecoder(strings.NewReader(tc.body)), tc.depth, tc.key)
+
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func batchClientConfig(url, id string) *sdk.ClientConfiguration {
+	return &sdk.ClientConfiguration{
+		ApiUrl: url, StoreId: id,
+		// Сохраняем исходную ошибку транспорта без повторов SDK.
+		RetryParams: &openfga.RetryParams{MaxRetry: 0, MinWaitInMs: 1},
+		HTTPClient:  &http.Client{Transport: batchTransport{http.DefaultTransport}},
+	}
 }

@@ -91,7 +91,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "Проверка отношений и всей маски полей с сохранением решения в PostgreSQL. Deny возвращается с HTTP 200. При include_reasons причины содержат проверенные relation/object/subject и имена запрошенных полей. Ошибка 400 указывает в message проблемный заголовок или JSON-путь и ограничение, включая ошибки UUID и типов.",
+                "description": "Общие subject, context и options. Для одного действия передайте массив из одного элемента. Результаты идут в исходном порядке. Проверка отношений и всей маски полей с сохранением решения в PostgreSQL. Deny возвращается с HTTP 200. При include_reasons причины содержат проверенные relation/object/subject и имена запрошенных полей. Ошибка 400 указывает в message проблемный заголовок или JSON-путь и ограничение, включая ошибки UUID и типов.",
                 "consumes": [
                     "application/json"
                 ],
@@ -101,7 +101,7 @@
                 "tags": [
                     "decisions"
                 ],
-                "summary": "Проверить одно действие",
+                "summary": "Проверить от 1 до 100 независимых действий",
                 "parameters": [
                     {
                         "type": "string",
@@ -117,7 +117,7 @@
                         "required": true
                     },
                     {
-                        "description": "Одно действие",
+                        "description": "Массив checks с уникальными check_id",
                         "name": "request",
                         "in": "body",
                         "required": true,
@@ -230,14 +230,18 @@
             "additionalProperties": false,
             "type": "object",
             "required": [
-                "action",
+                "checks",
                 "request_id",
-                "resource",
                 "subject"
             ],
             "properties": {
-                "action": {
-                    "$ref": "#/definitions/auth-service_internal_model.DecisionAction"
+                "checks": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/auth-service_internal_model.DecisionCheck"
+                    }
                 },
                 "context": {
                     "$ref": "#/definitions/auth-service_internal_model.DecisionContext"
@@ -248,9 +252,6 @@
                 "request_id": {
                     "type": "string"
                 },
-                "resource": {
-                    "$ref": "#/definitions/auth-service_internal_model.DecisionResource"
-                },
                 "subject": {
                     "$ref": "#/definitions/auth-service_internal_model.DecisionSubject"
                 }
@@ -259,34 +260,28 @@
         "auth-service_internal_model.CheckDecisionResponse": {
             "type": "object",
             "required": [
-                "allow",
                 "decision_id",
                 "meta",
-                "reasons",
                 "request_id",
-                "result"
+                "results"
             ],
             "properties": {
-                "allow": {
-                    "type": "boolean"
-                },
                 "decision_id": {
                     "type": "string"
                 },
                 "meta": {
                     "$ref": "#/definitions/auth-service_internal_model.DecisionMeta"
                 },
-                "reasons": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/auth-service_internal_model.DecisionReason"
-                    }
-                },
                 "request_id": {
                     "type": "string"
                 },
-                "result": {
-                    "type": "string"
+                "results": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "minItems": 1,
+                    "items": {
+                        "$ref": "#/definitions/auth-service_internal_model.DecisionResult"
+                    }
                 }
             }
         },
@@ -336,6 +331,29 @@
                 }
             }
         },
+        "auth-service_internal_model.DecisionCheck": {
+            "additionalProperties": false,
+            "type": "object",
+            "required": [
+                "action",
+                "check_id",
+                "resource"
+            ],
+            "properties": {
+                "action": {
+                    "$ref": "#/definitions/auth-service_internal_model.DecisionAction"
+                },
+                "check_id": {
+                    "pattern": "^[A-Za-z0-9-]{1,36}$",
+                    "type": "string",
+                    "maxLength": 36,
+                    "minLength": 1
+                },
+                "resource": {
+                    "$ref": "#/definitions/auth-service_internal_model.DecisionResource"
+                }
+            }
+        },
         "auth-service_internal_model.DecisionContext": {
             "additionalProperties": false,
             "type": "object",
@@ -360,17 +378,12 @@
         "auth-service_internal_model.DecisionMeta": {
             "type": "object",
             "required": [
-                "action",
                 "authorization_model_id",
                 "latency_ms",
                 "policy_version",
-                "resource",
                 "subject"
             ],
             "properties": {
-                "action": {
-                    "$ref": "#/definitions/auth-service_internal_model.ActionName"
-                },
                 "authorization_model_id": {
                     "type": "string"
                 },
@@ -378,9 +391,6 @@
                     "type": "integer"
                 },
                 "policy_version": {
-                    "type": "string"
-                },
-                "resource": {
                     "type": "string"
                 },
                 "subject": {
@@ -467,6 +477,37 @@
                         {
                             "$ref": "#/definitions/auth-service_internal_model.SpaceKind"
                         }
+                    ]
+                }
+            }
+        },
+        "auth-service_internal_model.DecisionResult": {
+            "type": "object",
+            "required": [
+                "allow",
+                "check_id",
+                "reasons",
+                "result"
+            ],
+            "properties": {
+                "allow": {
+                    "type": "boolean"
+                },
+                "check_id": {
+                    "pattern": "^[A-Za-z0-9-]{1,36}$",
+                    "type": "string"
+                },
+                "reasons": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/auth-service_internal_model.DecisionReason"
+                    }
+                },
+                "result": {
+                    "type": "string",
+                    "enum": [
+                        "allow",
+                        "deny"
                     ]
                 }
             }

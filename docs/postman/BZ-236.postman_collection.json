@@ -1,0 +1,2172 @@
+{
+  "info": {
+    "name": "BZ-236 — проверка прав пользователя",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "POST /api/v0/decisions/check • один пользователь, 1–100 действий. Подготовьте локальный граф по docs/postman/README.md, задайте переменные и выполните Login. Решения записываются в историю, действия не выполняются."
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://127.0.0.1:8080",
+      "type": "string"
+    },
+    {
+      "key": "client_id",
+      "value": "bot",
+      "type": "string"
+    },
+    {
+      "key": "client_secret",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "service_token",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "actor_role",
+      "value": "viewer",
+      "type": "string"
+    },
+    {
+      "key": "owner_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "owner_telegram_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "admin_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "admin_telegram_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "viewer_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "viewer_telegram_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "shared_space_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "personal_space_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "note_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reminder_id",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "empty_uuid",
+      "value": "00000000-0000-0000-0000-000000000000",
+      "type": "string"
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{service_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "Авторизация",
+      "item": [
+        {
+          "name": "Login — получить сервисный токен",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grant_type\": \"client_credentials\",\n  \"client_id\": \"{{client_id}}\",\n  \"client_secret\": \"{{client_secret}}\",\n  \"scope\": \"bot\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/auth/login",
+            "description": "Активный сервисный клиент со scope bot. Укажите base_url, client_id и локальный client_secret из Vault. HTTP 200 сохраняет access_token в service_token. Пользователь Telegram при этом не создаётся.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.unset(\"service_token\");"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"HTTP 200 и непустой сервисный токен\", () => {",
+                  "    pm.response.to.have.status(200);",
+                  "    const token = pm.response.json().access_token;",
+                  "    pm.expect(token).to.be.a(\"string\").and.not.empty;",
+                  "    pm.collectionVariables.set(\"service_token\", token);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Одиночные проверки",
+      "item": [
+        {
+          "name": "Заметка — изменить текст и заголовок",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-1\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": [\n            \"text\",\n            \"title\"\n          ]\n        }\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Владелец записи может изменить оба поля.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id.\n\nHTTP 200. check-1 → allow (allowed_via_fga_relation, allowed_fields)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-1\", true, [\"allowed_via_fga_relation\", \"allowed_fields\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Заметка — изменить техническое поле",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-2\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": [\n            \"text\",\n            \"timestamp\"\n          ]\n        }\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Поле timestamp запрещает всё изменение.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id.\n\nHTTP 200. check-2 → deny (forbidden_fields)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-2\", false, [\"forbidden_fields\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Напоминание — изменить заголовок и дату",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-3\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": [\n            \"title\",\n            \"remind_at\"\n          ]\n        }\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Оба поля напоминания разрешены владельцу.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, reminder_id.\n\nHTTP 200. check-3 → allow (allowed_via_fga_relation, allowed_fields)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-3\", true, [\"allowed_via_fga_relation\", \"allowed_fields\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Напоминание — остановить",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-4\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Владелец может остановить своё напоминание.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, reminder_id.\n\nHTTP 200. check-4 → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-4\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Личное пространство — удалить",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-5\",\n      \"action\": {\n        \"name\": \"delete\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{personal_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Существующее личное пространство защищено от удаления.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, personal_space_id.\n\nHTTP 200. check-5 → deny (denied_by_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-5\", false, [\"denied_by_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Заметка — скрыть причины",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-8\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": false,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Владелец видит решение о чтении без объяснения.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id.\n\nHTTP 200. check-8 → allow (reasons=[])."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-8\", true, []]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Создать общее пространство",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-13\",\n      \"action\": {\n        \"name\": \"create\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{future_space_id}}\",\n        \"attributes\": {\n          \"space_type\": \"shared\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Новый UUID генерируется перед отправкой.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id.\n\nHTTP 200. check-13 → allow (allowed_for_registered_user)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"future_space_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-13\", true, [\"allowed_for_registered_user\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Создать второе личное пространство",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-14\",\n      \"action\": {\n        \"name\": \"create\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{future_space_id}}\",\n        \"attributes\": {\n          \"space_type\": \"personal\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "У владельца уже есть личное пространство.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id.\n\nHTTP 200. check-14 → deny (personal_space_already_exists)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"future_space_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-14\", false, [\"personal_space_already_exists\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Общее пространство — сменить пользователя",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Выберите actor_role без редактирования тела. У каждого участника графа есть чтение.\n\nПодготовьте граф из README и выполните Login. Роль — actor_role (owner, admin или viewer). Переменные — base_url, service_token, actor_role, <роль>_id, <роль>_telegram_id, shared_space_id.\n\nHTTP 200. read → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = pm.variables.get(\"actor_role\");",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Создать первое личное пространство",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-14\",\n      \"action\": {\n        \"name\": \"create\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{future_space_id}}\",\n        \"attributes\": {\n          \"space_type\": \"personal\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "У зрителя нет личного пространства. UUID нового пространства генерируется автоматически.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id.\n\nHTTP 200. check-14 → allow (first_personal_space)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"future_space_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-14\", true, [\"first_personal_space\"]]]}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Пакетные проверки",
+      "item": [
+        {
+          "name": "Все действия разрешены",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read-note\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"read-reminder\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Обе записи принадлежат владельцу общего пространства.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id, reminder_id.\n\nHTTP 200. read-note → allow (allowed_via_fga_relation) · read-reminder → allow (allowed_via_fga_relation) · stop-reminder → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read-note\", true, [\"allowed_via_fga_relation\"]], [\"read-reminder\", true, [\"allowed_via_fga_relation\"]], [\"stop-reminder\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Все действия запрещены",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"delete\",\n      \"action\": {\n        \"name\": \"delete\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Зритель не может удалить чужую заметку или остановить чужое напоминание.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, note_id, reminder_id.\n\nHTTP 200. delete → deny (denied_by_fga_relation) · stop-reminder → deny (denied_by_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"delete\", false, [\"denied_by_fga_relation\"]], [\"stop-reminder\", false, [\"denied_by_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Зритель — чужие записи с причинами",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read-note\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"read-reminder\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Заметка и напоминание принадлежат владельцу общего пространства. Остановка и чтение относятся к одному напоминанию.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, note_id, reminder_id.\n\nHTTP 200. read-note → allow (allowed_via_fga_relation) · stop-reminder → deny (denied_by_fga_relation) · read-reminder → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read-note\", true, [\"allowed_via_fga_relation\"]], [\"stop-reminder\", false, [\"denied_by_fga_relation\"]], [\"read-reminder\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Зритель — чужие записи без причин",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read-note\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"read-reminder\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": false,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Заметка и напоминание принадлежат владельцу общего пространства. Остановка и чтение относятся к одному напоминанию.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, note_id, reminder_id.\n\nHTTP 200. read-note → allow (reasons=[]) · stop-reminder → deny (reasons=[]) · read-reminder → allow (reasons=[])."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read-note\", true, []], [\"stop-reminder\", false, []], [\"read-reminder\", true, []]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Зритель — чужие записи без options",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read-note\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"read-reminder\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Заметка и напоминание принадлежат владельцу общего пространства. Остановка и чтение относятся к одному напоминанию.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, note_id, reminder_id.\n\nHTTP 200. read-note → allow (reasons=[]) · stop-reminder → deny (reasons=[]) · read-reminder → allow (reasons=[])."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read-note\", true, []], [\"stop-reminder\", false, []], [\"read-reminder\", true, []]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Зритель — чтения перед остановкой",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"read-note\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"read-reminder\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"stop-reminder\",\n      \"action\": {\n        \"name\": \"stop\"\n      },\n      \"resource\": {\n        \"type\": \"reminder\",\n        \"id\": \"{{reminder_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": false\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Обе чужие записи доступны, остановка запрещена. Причины скрыты.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, note_id, reminder_id.\n\nHTTP 200. read-note → allow (reasons=[]) · read-reminder → allow (reasons=[]) · stop-reminder → deny (reasons=[])."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"read-note\", true, []], [\"read-reminder\", true, []], [\"stop-reminder\", false, []]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Разные причины и регистр A и a",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"rename\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": [\n            \"timestamp\"\n          ]\n        }\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"A\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"missing\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{unknown_note_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"a\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Владелец может менять пространство, но timestamp запрещён. UUID отсутствующей заметки генерируется перед запросом.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 200. rename → deny (forbidden_fields) · A → allow (allowed_via_fga_relation) · missing → deny (denied_by_fga_relation) · a → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"unknown_note_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"rename\", false, [\"forbidden_fields\"]], [\"A\", true, [\"allowed_via_fga_relation\"]], [\"missing\", false, [\"denied_by_fga_relation\"]], [\"a\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Повторные чтения одного объекта",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"next\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"last\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Одно пространство, три разных идентификатора.\n\nПодготовьте граф из README и выполните Login. Роль — viewer. Переменные — base_url, service_token, viewer_id, viewer_telegram_id, shared_space_id.\n\nHTTP 200. first → allow (allowed_via_fga_relation) · next → allow (allowed_via_fga_relation) · last → allow (allowed_via_fga_relation)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"viewer\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"first\", true, [\"allowed_via_fga_relation\"]], [\"next\", true, [\"allowed_via_fga_relation\"]], [\"last\", true, [\"allowed_via_fga_relation\"]]]}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Права участников",
+      "item": [
+        {
+          "name": "Изменить роли участника и владельца",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"participant\",\n      \"action\": {\n        \"name\": \"edit\",\n        \"attributes\": {\n          \"role\": \"editor\"\n        }\n      },\n      \"resource\": {\n        \"type\": \"member\",\n        \"id\": \"{{viewer_id}}\",\n        \"attributes\": {\n          \"space_id\": \"{{shared_space_id}}\"\n        }\n      }\n    },\n    {\n      \"check_id\": \"owner\",\n      \"action\": {\n        \"name\": \"edit\",\n        \"attributes\": {\n          \"role\": \"editor\"\n        }\n      },\n      \"resource\": {\n        \"type\": \"member\",\n        \"id\": \"{{owner_id}}\",\n        \"attributes\": {\n          \"space_id\": \"{{shared_space_id}}\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Администратор назначает роль editor зрителю и владельцу того же пространства.\n\nПодготовьте граф из README и выполните Login. Роль — admin. Переменные — base_url, service_token, admin_id, admin_telegram_id, owner_id, shared_space_id, viewer_id.\n\nHTTP 200. participant → allow (allowed_via_fga_relation) · owner → deny (protected_space_owner)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"admin\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"participant\", true, [\"allowed_via_fga_relation\"]], [\"owner\", false, [\"protected_space_owner\"]]]}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Изменить роль владельца",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-6\",\n      \"action\": {\n        \"name\": \"edit\",\n        \"attributes\": {\n          \"role\": \"viewer\"\n        }\n      },\n      \"resource\": {\n        \"type\": \"member\",\n        \"id\": \"{{owner_id}}\",\n        \"attributes\": {\n          \"space_id\": \"{{shared_space_id}}\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Цель изменения — владелец общего пространства.\n\nПодготовьте граф из README и выполните Login. Роль — admin. Переменные — base_url, service_token, admin_id, admin_telegram_id, owner_id, shared_space_id.\n\nHTTP 200. check-6 → deny (protected_space_owner)."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"admin\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 200, \"items\": [[\"check-6\", false, [\"protected_space_owner\"]]]}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Граничные значения",
+      "item": [
+        {
+          "name": "Чтение пространства × 0",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks must contain 1 to 100 items. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 0;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks must contain 1 to 100 items\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чтение пространства × 1",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 200. 1 разрешений, ID от read-1 до read-1, у каждого allowed_via_fga_relation."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 1;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({status: 200, items: checks.map(c => [c.check_id, true, [\"allowed_via_fga_relation\"]])}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чтение пространства × 50",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 200. 50 разрешений, ID от read-1 до read-50, у каждого allowed_via_fga_relation."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 50;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({status: 200, items: checks.map(c => [c.check_id, true, [\"allowed_via_fga_relation\"]])}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чтение пространства × 51",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 200. 51 разрешений, ID от read-1 до read-51, у каждого allowed_via_fga_relation."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 51;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({status: 200, items: checks.map(c => [c.check_id, true, [\"allowed_via_fga_relation\"]])}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чтение пространства × 100",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 200. 100 разрешений, ID от read-1 до read-100, у каждого allowed_via_fga_relation."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 100;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({status: 200, items: checks.map(c => [c.check_id, true, [\"allowed_via_fga_relation\"]])}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чтение пространства × 101",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": {{batch_checks}},\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Массив checks создаётся перед отправкой. У владельца есть доступ к пространству.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks must contain 1 to 100 items. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "const count = 101;",
+                  "const checks = Array.from({length: count}, (_, i) => ({",
+                  "    check_id: \"read-\" + (i + 1), action: {name: \"read\"},",
+                  "    resource: {type: \"space\", id: pm.variables.get(\"shared_space_id\")}",
+                  "}));",
+                  "pm.variables.set(\"batch_checks\", JSON.stringify(checks));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks must contain 1 to 100 items\"}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ошибки валидации",
+      "item": [
+        {
+          "name": "Повтор check_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].check_id must be unique. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].check_id must be unique\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Отсутствует check_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Пустой check_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Недопустимый символ в check_id",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"bad_id\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Длина check_id равна 37",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].check_id must match ^[A-Za-z0-9-]{1,36}$\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Неверный UUID второго ресурса",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"second\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{empty_uuid}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].resource.id must be a nonzero UUID. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].resource.id must be a nonzero UUID\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Нет маски второго update",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"second\",\n      \"action\": {\n        \"name\": \"update\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].action.attributes.field_mask must be nonempty for update. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].action.attributes.field_mask must be nonempty for update\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "U+0000 во втором поле второго действия",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"first\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    },\n    {\n      \"check_id\": \"second\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": [\n            \"name\",\n            \"na\\u0000me\"\n          ]\n        }\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Первое чтение корректно. Ошибка во втором действии отклоняет весь запрос.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. checks[1].action.attributes.field_mask[1] must not contain U+0000. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[1].action.attributes.field_mask[1] must not contain U+0000\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Старый формат без checks",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  },\n  \"action\": {\n    \"name\": \"read\"\n  },\n  \"resource\": {\n    \"type\": \"space\",\n    \"id\": \"{{shared_space_id}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Действие и ресурс переданы в корне, как в BZ-167.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 400. invalid_request. body contains an unknown field. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"body contains an unknown field\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Назначить роль owner",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-7\",\n      \"action\": {\n        \"name\": \"edit\",\n        \"attributes\": {\n          \"role\": \"owner\"\n        }\n      },\n      \"resource\": {\n        \"type\": \"member\",\n        \"id\": \"{{viewer_id}}\",\n        \"attributes\": {\n          \"space_id\": \"{{shared_space_id}}\"\n        }\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Неверные атрибуты единственного действия.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, shared_space_id, viewer_id.\n\nHTTP 400. invalid_request. checks[0].action.attributes.role must be viewer, editor or admin for member add/edit. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[0].action.attributes.role must be viewer, editor or admin for member add/edit\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Пустая маска обновления",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-9\",\n      \"action\": {\n        \"name\": \"update\",\n        \"attributes\": {\n          \"field_mask\": []\n        }\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Неверные атрибуты единственного действия.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id.\n\nHTTP 400. invalid_request. checks[0].action.attributes.field_mask must be nonempty for update. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[0].action.attributes.field_mask must be nonempty for update\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Создать пространство без типа",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-15\",\n      \"action\": {\n        \"name\": \"create\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{future_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Неверные атрибуты единственного действия.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id.\n\nHTTP 400. invalid_request. checks[0].resource.attributes.space_type is required for space:create. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"future_space_id\", pm.variables.replaceIn(\"{{$guid}}\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"checks[0].resource.attributes.space_type is required for space:create\"}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Ошибки аутентификации и идентификации",
+      "item": [
+        {
+          "name": "Подмена субъекта",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{viewer_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-10\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Telegram ID владельца не соответствует UUID зрителя.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id, viewer_id.\n\nHTTP 403. subject_mismatch. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 403, \"code\": \"subject_mismatch\", \"message\": \"\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Чужой Telegram ID в теле",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\",\n    \"attributes\": {\n      \"telegram_user_id\": \"{{viewer_telegram_id}}\"\n    }\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-11\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"note\",\n        \"id\": \"{{note_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Диагностическая копия содержит номер зрителя.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, note_id, viewer_telegram_id.\n\nHTTP 400. invalid_request. subject.attributes.telegram_user_id must match the X-Telegram-User-Id header. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"subject.attributes.telegram_user_id must match the X-Telegram-User-Id header\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Нет Telegram-заголовка",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"check-12\",\n      \"action\": {\n        \"name\": \"delete\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{personal_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "При действующем токене отсутствует X-Telegram-User-Id.\n\nПодготовьте граф из README и выполните Login. Роль — owner. Переменные — base_url, service_token, owner_id, owner_telegram_id, personal_space_id.\n\nHTTP 400. invalid_request. X-Telegram-User-Id header is required. Решение и частичные результаты отсутствуют."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 400, \"code\": \"invalid_request\", \"message\": \"X-Telegram-User-Id header is required\"}));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Нет сервисного токена",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Telegram-User-Id",
+                "value": "{{telegram_user_id}}"
+              },
+              {
+                "key": "X-Request-ID",
+                "value": "{{decision_request_id}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"request_id\": \"{{decision_request_id}}\",\n  \"subject\": {\n    \"type\": \"user\",\n    \"id\": \"{{subject_id}}\"\n  },\n  \"checks\": [\n    {\n      \"check_id\": \"auth\",\n      \"action\": {\n        \"name\": \"read\"\n      },\n      \"resource\": {\n        \"type\": \"space\",\n        \"id\": \"{{shared_space_id}}\"\n      }\n    }\n  ],\n  \"options\": {\n    \"include_reasons\": true,\n    \"consistency\": \"higher_consistency\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/v0/decisions/check",
+            "description": "Наследование авторизации отключено только для этого отрицательного запроса.\n\nПодготовьте граф из README и отправьте без токена. Роль — owner. Переменные — base_url, owner_id, owner_telegram_id, shared_space_id.\n\nHTTP 401. unauthorized. Решение и частичные результаты отсутствуют.",
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const role = \"owner\";",
+                  "pm.variables.set(\"subject_id\", pm.variables.get(role + \"_id\"));",
+                  "pm.variables.set(\"telegram_user_id\", pm.variables.get(role + \"_telegram_id\"));",
+                  "pm.variables.set(\"expected\", JSON.stringify({\"status\": 401, \"code\": \"unauthorized\", \"message\": \"\"}));"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "pm.variables.set(\"decision_request_id\", pm.variables.replaceIn(\"{{$guid}}\"));"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "if (pm.request.url.toString().includes(\"/decisions/check\")) {",
+          "    const expected = JSON.parse(pm.variables.get(\"expected\"));",
+          "    pm.test(\"HTTP \" + expected.status, () => pm.response.to.have.status(expected.status));",
+          "    const body = pm.response.json();",
+          "    pm.test(\"Корреляция запроса и отсутствие общего решения\", () => {",
+          "        const id = pm.variables.get(\"decision_request_id\");",
+          "        pm.expect(pm.variables.replaceIn(pm.request.headers.get(\"X-Request-ID\"))).to.equal(id);",
+          "        pm.expect(JSON.parse(pm.variables.replaceIn(pm.request.body.raw)).request_id).to.equal(id);",
+          "        pm.expect(body.request_id).to.equal(id);",
+          "        pm.expect(body).not.to.have.property(\"result\");",
+          "        pm.expect(body).not.to.have.property(\"allow\");",
+          "    });",
+          "    if (expected.status === 200) {",
+          "        pm.test(\"Один decision_id и полный список в порядке запроса\", () => {",
+          "            pm.expect(body.decision_id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);",
+          "            pm.expect(body.decision_id).not.to.equal(\"00000000-0000-0000-0000-000000000000\");",
+          "            pm.expect(body.results).to.be.an(\"array\").with.lengthOf(expected.items.length);",
+          "            pm.expect(body.results.map(x => x.check_id)).to.eql(expected.items.map(x => x[0]));",
+          "        });",
+          "        pm.test(\"Решения и коды причин для каждого check_id\", () => {",
+          "            expected.items.forEach(([id, allowed, codes], i) => {",
+          "                const item = body.results[i];",
+          "                pm.expect(item.allow, id).to.equal(allowed);",
+          "                pm.expect(item.result, id).to.equal(allowed ? \"allow\" : \"deny\");",
+          "                pm.expect(item.reasons.map(r => r.code), id).to.eql(codes);",
+          "            });",
+          "        });",
+          "    } else {",
+          "        pm.test(\"Точная ошибка без решения и частичных результатов\", () => {",
+          "            pm.expect(body.error_code).to.equal(expected.code);",
+          "            if (expected.message) pm.expect(body.message).to.equal(expected.message);",
+          "            pm.expect(body).not.to.have.property(\"decision_id\");",
+          "            pm.expect(body).not.to.have.property(\"results\");",
+          "        });",
+          "    }",
+          "}"
+        ]
+      }
+    }
+  ]
+}

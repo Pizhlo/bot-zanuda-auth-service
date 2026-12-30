@@ -1,0 +1,30 @@
+{
+  "request_id": "0c4db9fc-d6ec-47f2-a9af-ef4731a4f6b6",
+  "decision_id": "bd6cfdb6-20cb-4013-9b8a-c02e9bf8f53c",
+  "results": [
+    {
+      "check_id": "read-note",
+      "result": "allow",
+      "allow": true,
+      "reasons": []
+    },
+    {
+      "check_id": "read-reminder",
+      "result": "allow",
+      "allow": true,
+      "reasons": []
+    },
+    {
+      "check_id": "stop-reminder",
+      "result": "deny",
+      "allow": false,
+      "reasons": []
+    }
+  ],
+  "meta": {
+    "subject": "user:5b455ab4-1f63-40f6-83c8-302db5a61c73",
+    "policy_version": "casbin:sha256:f3b4d87c9c20c8061f572807cfd3303f787b211f5d36767016dbde708eecc11b",
+    "authorization_model_id": "01M78NFD09D1V5X8KYWX3AZDEG",
+    "latency_ms": 24
+  }
+}

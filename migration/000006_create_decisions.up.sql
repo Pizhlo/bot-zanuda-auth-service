@@ -4,18 +4,11 @@ CREATE TABLE auth.decisions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     client_id TEXT NOT NULL,
     subject_id UUID NOT NULL,
-    action TEXT NOT NULL,
-    action_attributes JSON NOT NULL,
-    resource_type TEXT NOT NULL,
-    resource_id UUID NOT NULL,
-    space_id UUID,
-    checked_object TEXT,
-    checked_relation TEXT,
-    result TEXT NOT NULL CHECK (result IN ('allow', 'deny')),
-    reasons JSON NOT NULL,
+    checks JSONB NOT NULL CHECK (
+        jsonb_typeof(checks) = 'array' AND jsonb_array_length(checks) BETWEEN 1 AND 100
+    ),
     policy_version TEXT NOT NULL,
-    authorization_model_id TEXT NOT NULL,
-    space_type TEXT CHECK (space_type IN ('shared', 'personal'))
+    authorization_model_id TEXT NOT NULL
 );
 
 CREATE INDEX decisions_request_id_idx ON auth.decisions (request_id);

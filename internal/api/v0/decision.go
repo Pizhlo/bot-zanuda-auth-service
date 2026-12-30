@@ -32,15 +32,15 @@ func WithDecisionService(svc decisionService) resourceHandlerOption {
 // CheckDecision читает тело запроса, валидирует контракт и передаёт доверенного caller.
 // Маршрут должен быть защищён CheckToken с контрактом DecisionToken; завершённый deny возвращается с 200,
 // а ошибки валидации или зависимостей — отдельным телом без allow/result.
-// @Summary Проверить одно действие
-// @Description Проверка отношений и всей маски полей с сохранением решения в PostgreSQL. Deny возвращается с HTTP 200. При include_reasons причины содержат проверенные relation/object/subject и имена запрошенных полей. Ошибка 400 указывает в message проблемный заголовок или JSON-путь и ограничение, включая ошибки UUID и типов.
+// @Summary Проверить от 1 до 100 независимых действий
+// @Description Общие subject, context и options. Для одного действия передайте массив из одного элемента. Результаты идут в исходном порядке. Проверка отношений и всей маски полей с сохранением решения в PostgreSQL. Deny возвращается с HTTP 200. При include_reasons причины содержат проверенные relation/object/subject и имена запрошенных полей. Ошибка 400 указывает в message проблемный заголовок или JSON-путь и ограничение, включая ошибки UUID и типов.
 // @Tags decisions
 // @Accept json
 // @Produce json
 // @Security BearerAuth
 // @Param X-Request-ID header string false "UUID для корреляции отказа до чтения тела"
 // @Param X-Telegram-User-Id header string true "Доверенный Telegram ID"
-// @Param request body model.CheckDecisionRequest true "Одно действие"
+// @Param request body model.CheckDecisionRequest true "Массив checks с уникальными check_id"
 // @Success 200 {object} model.CheckDecisionResponse
 // @Failure 400,401,403,404,500,503 {object} response.DecisionErrorBody
 // @Router /api/v0/decisions/check [post].

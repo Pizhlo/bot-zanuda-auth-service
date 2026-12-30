@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -45,17 +46,17 @@ func TestSaveDecision(t *testing.T) {
 
 	personal := model.DecisionRecord{
 		DecisionID: decisionID, RequestID: request, SubjectID: subject, ClientID: "bot",
-		Action:   model.DecisionAction{Name: model.ActionNameCreate},
-		Resource: model.DecisionResource{Type: model.ResourceTypeSpace, ID: spaceID, Attributes: model.DecisionResourceAttributes{SpaceType: new(model.SpaceKindPersonal)}},
-		Result:   "deny", Reasons: []model.DecisionReason{{Code: "personal_space_already_exists", Message: "system space"}},
-		PolicyVersion: "policy", AuthorizationModelID: "model",
+		Checks: []model.StoredCheck{{DecisionCheck: model.DecisionCheck{CheckID: "test", Action: model.DecisionAction{Name: model.ActionNameCreate},
+			Resource: model.DecisionResource{Type: model.ResourceTypeSpace, ID: spaceID, Attributes: model.DecisionResourceAttributes{SpaceType: new(model.SpaceKindPersonal)}}},
+			Result: "deny", Reasons: []model.DecisionReason{{Code: "personal_space_already_exists", Message: "system space"}},
+		}}, PolicyVersion: "policy", AuthorizationModelID: "model",
 	}
 	note := model.DecisionRecord{
 		DecisionID: decisionID, RequestID: request, SubjectID: subject, ClientID: "bot",
-		Action:        model.DecisionAction{Name: model.ActionNameUpdate, Attributes: model.DecisionActionAttributes{FieldMask: []string{"title"}}},
-		Resource:      model.DecisionResource{Type: model.ResourceTypeNote, ID: noteID, Attributes: model.DecisionResourceAttributes{SpaceID: &spaceID}},
-		CheckedObject: &object, CheckedRelation: new("can_edit"), Result: "allow", Reasons: []model.DecisionReason{},
-		PolicyVersion: "policy", AuthorizationModelID: "model",
+		Checks: []model.StoredCheck{{DecisionCheck: model.DecisionCheck{CheckID: "test", Action: model.DecisionAction{Name: model.ActionNameUpdate, Attributes: model.DecisionActionAttributes{FieldMask: []string{"title"}}},
+			Resource: model.DecisionResource{Type: model.ResourceTypeNote, ID: noteID, Attributes: model.DecisionResourceAttributes{SpaceID: &spaceID}}},
+			CheckedObject: &object, CheckedRelation: new("can_edit"), Result: "allow", Reasons: []model.DecisionReason{},
+		}}, PolicyVersion: "policy", AuthorizationModelID: "model",
 	}
 	failed := errors.New("insert failed")
 
@@ -66,8 +67,8 @@ func TestSaveDecision(t *testing.T) {
 		wantErr require.ErrorAssertionFunc
 		want    func(*testing.T, *decisionConn)
 	}{
-		{"create space without parent or checked relation", personal, nil, require.NoError, wantInsert(decisionID.String(), request.String(), "bot", subject.String(), "create", "{}", "space", spaceID.String(), nil, nil, nil, "deny", `[{"code":"personal_space_already_exists","message":"system space"}]`, "policy", "model", "personal")},
-		{"update note records parent, relation and field mask", note, nil, require.NoError, wantInsert(decisionID.String(), request.String(), "bot", subject.String(), "update", `{"field_mask":["title"]}`, "note", noteID.String(), spaceID.String(), object, "can_edit", "allow", "[]", "policy", "model", nil)},
+		{"create space without parent or checked relation", personal, nil, require.NoError, wantInsert(personal)},
+		{"update note records parent, relation and field mask", note, nil, require.NoError, wantInsert(note)},
 		{"database write failed", personal, failed, func(t require.TestingT, err error, _ ...any) {
 			require.ErrorIs(t, err, failed)
 			require.ErrorContains(t, err, "insert decision")
@@ -94,7 +95,7 @@ func TestSaveDecision(t *testing.T) {
 	}
 }
 
-func wantInsert(values ...any) func(*testing.T, *decisionConn) {
+func wantInsert(record model.DecisionRecord) func(*testing.T, *decisionConn) {
 	return func(t *testing.T, conn *decisionConn) {
 		t.Helper()
 		require.Contains(t, conn.query, "INSERT INTO auth.decisions")
@@ -104,6 +105,8 @@ func wantInsert(values ...any) func(*testing.T, *decisionConn) {
 			got = append(got, arg.Value)
 		}
 
-		require.Equal(t, values, got)
+		checks, err := json.Marshal(record.Checks)
+		require.NoError(t, err)
+		require.Equal(t, []any{record.DecisionID.String(), record.RequestID.String(), "bot", record.SubjectID.String(), string(checks), "policy", "model"}, got)
 	}
 }

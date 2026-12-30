@@ -237,9 +237,10 @@ func TestOperation(t *testing.T) {
 			t.Parallel()
 
 			a := &attempt{fields: audit.EventContext{}}
-			a.operation(model.CheckDecisionRequest{Resource: tc.resource, Action: tc.action})
+			a.operation([]model.DecisionCheck{{CheckID: "one", Resource: tc.resource, Action: tc.action}})
 
-			require.Equal(t, tc.want, a.fields)
+			tc.want["check_id"] = "one"
+			require.Equal(t, tc.want, a.checks[0])
 		})
 	}
 }
@@ -260,11 +261,19 @@ func TestVerifiedSubject(t *testing.T) {
 			t.Parallel()
 
 			a := &attempt{fields: audit.EventContext{}}
-			a.verifiedSubject(id, tc.object, tc.relation)
+			a.operation([]model.DecisionCheck{{}})
+
+			c := model.StoredCheck{}
+			if tc.object != "" {
+				c.CheckedObject = &tc.object
+				c.CheckedRelation = &tc.relation
+			}
+
+			a.verifiedSubject(id, []model.StoredCheck{c})
 
 			require.Equal(t, "user:"+id.String(), a.fields[audit.KeySubject])
-			require.Equal(t, tc.wantObject, a.fields[fieldCheckedObject])
-			require.Equal(t, tc.wantRelation, a.fields[fieldCheckedRelation])
+			require.Equal(t, tc.wantObject, a.checks[0][fieldCheckedObject])
+			require.Equal(t, tc.wantRelation, a.checks[0][fieldCheckedRelation])
 			require.Equal(t, stageCheckRelation, a.stage)
 		})
 	}
@@ -274,24 +283,41 @@ func TestEvaluated(t *testing.T) {
 	t.Parallel()
 
 	id := uuid.New()
-	a := &attempt{fields: audit.EventContext{}}
+	deny := model.DecisionResult{CheckID: "one", Result: "deny"}
 
-	a.evaluated(model.CheckDecisionResponse{
-		DecisionID: id,
-		Result:     "deny",
-		Meta: model.DecisionMeta{
-			PolicyVersion:        "policy",
-			AuthorizationModelID: "model",
-		},
-	})
+	allow := model.DecisionResult{CheckID: "two", Result: "allow", Allow: true}
+	for _, tc := range []struct {
+		name            string
+		results         []model.DecisionResult
+		allowed, denied int
+	}{
+		{"deny", []model.DecisionResult{deny}, 0, 1},
+		{"mixed", []model.DecisionResult{deny, allow}, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-	require.Empty(t, a.stage)
-	require.Equal(t, audit.EventContext{
-		"decision_id":            id.String(),
-		"decision":               "deny",
-		"policy_version":         "policy",
-		"authorization_model_id": "model",
-	}, a.fields)
+			a := &attempt{fields: audit.EventContext{}}
+			checks := []model.DecisionCheck{{CheckID: "one"}, {CheckID: "two"}}
+			a.operation(checks[:len(tc.results)])
+			resp := model.CheckDecisionResponse{DecisionID: id, Results: tc.results, Meta: model.DecisionMeta{
+				PolicyVersion: "policy", AuthorizationModelID: "model",
+			}}
+
+			a.evaluated(resp)
+
+			want := []audit.EventContext{
+				{"check_id": "one", "action": model.ActionName(""), "resource": ":" + uuid.Nil.String(), "decision": "deny"},
+				{"check_id": "two", "action": model.ActionName(""), "resource": ":" + uuid.Nil.String(), "decision": "allow"},
+			}
+
+			require.Empty(t, a.stage)
+			require.Equal(t, audit.EventContext{
+				"decision_id": id.String(), "checks_count": len(tc.results), "allowed_count": tc.allowed, "denied_count": tc.denied,
+				"checks": want[:len(tc.results)], "policy_version": "policy", "authorization_model_id": "model",
+			}, a.fields)
+		})
+	}
 }
 
 func TestFinish(t *testing.T) {
@@ -432,7 +458,8 @@ func TestRequireAudit(t *testing.T) {
 func completeAuditWithDecision(id uuid.UUID, writeErr error) func(context.Context) error {
 	return func(ctx context.Context) error {
 		a := currentAttempt(ctx)
-		a.evaluated(model.CheckDecisionResponse{DecisionID: id, Result: "deny"})
+		a.operation([]model.DecisionCheck{{CheckID: "one"}})
+		a.evaluated(model.CheckDecisionResponse{DecisionID: id, Results: []model.DecisionResult{{CheckID: "one", Result: "deny"}}})
 		a.at(stageCompleted)
 
 		return writeErr
@@ -450,6 +477,6 @@ func wantDeliveredDecisionAudit(id uuid.UUID, status, stage, code string, writeE
 		require.Equal(t, code, got.ErrorCode)
 		require.Equal(t, stage, got.Context["stage"])
 		require.Equal(t, id.String(), got.Context["decision_id"])
-		require.Equal(t, "deny", got.Context["decision"])
+		require.Equal(t, "deny", got.Context["checks"].([]any)[0].(map[string]any)["decision"])
 	}
 }

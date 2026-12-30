@@ -1,10 +1,12 @@
-// Package decision вычисляет одно решение без изменения ресурсов и отношений.
+// Package decision вычисляет набор решений без изменения ресурсов и отношений.
 package decision
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
 
 	"auth-service/internal/model"
@@ -48,6 +50,7 @@ type identityStore interface {
 }
 type relationChecker interface {
 	CheckModelAvailability(context.Context) error
+	BatchCheck(context.Context, []model.RelationCheck, model.Consistency) ([]bool, error)
 	CheckRelation(context.Context, string, string, string, model.Consistency) (bool, error)
 	ModelID() string
 }
@@ -120,7 +123,7 @@ func New(opts ...serviceOption) (*Service, error) {
 	return s, nil
 }
 
-// Check вычисляет одно решение после валидации запроса и доверенной личности.
+// Check вычисляет набор решений после валидации запроса и доверенной личности.
 // Ошибка зависимости возвращается отдельно от deny; дальнейшие этапы при отказе не запускаются.
 // Завершённый результат получает новый DecisionID, даже при повторном RequestID.
 // Сбой доставки аудита не меняет уже вычисленное решение.
@@ -150,72 +153,55 @@ func (s *Service) evaluateAndSave(ctx context.Context, caller Caller, req model.
 
 	a.at(audit.StageValidateRequest.String())
 
-	object, relation, err := validateRequest(req)
+	checks, err := validateRequest(req)
 	if err != nil {
 		return model.CheckDecisionResponse{}, fmt.Errorf("validate decision request: %w", err)
 	}
 
-	a.operation(req)
+	a.operation(req.Checks)
 	a.at(audit.StageVerifySubject.String())
 
 	if err := s.verifySubject(ctx, caller, req.Subject); err != nil {
 		return model.CheckDecisionResponse{}, fmt.Errorf("verify decision subject: %w", err)
 	}
 
-	a.verifiedSubject(req.Subject.ID, object, relation)
+	a.verifiedSubject(req.Subject.ID, checks)
 
-	allowed, reasons, err := s.evaluate(ctx, req, object, relation, a)
-	if err != nil {
+	if err := s.evaluate(ctx, req, checks, a); err != nil {
 		return model.CheckDecisionResponse{}, fmt.Errorf("evaluate decision: %w", err)
 	}
 
-	resp := s.decisionResponse(req, allowed, reasons, started)
+	resp := s.decisionResponse(req, checks, started)
 	a.evaluated(resp)
 
 	a.at(stageSaveDecision)
 
-	if err := s.saveDecision(ctx, req, caller, object, relation, resp); err != nil {
+	if err := s.saveDecision(ctx, req, caller, checks, resp); err != nil {
 		return model.CheckDecisionResponse{}, fmt.Errorf("persist evaluated decision: %w", err)
 	}
 
 	a.at(stageCompleted)
 
-	if !req.Options.IncludeReasons {
-		resp.Reasons = []model.DecisionReason{}
-	}
-
 	return resp, nil
 }
 
-func (s *Service) decisionResponse(req model.CheckDecisionRequest, allowed bool, reasons []model.DecisionReason, started time.Time) model.CheckDecisionResponse {
-	result := model.DecisionResultDeny
-	if allowed {
-		result = model.DecisionResultAllow
+func (s *Service) decisionResponse(req model.CheckDecisionRequest, checks []model.StoredCheck, started time.Time) model.CheckDecisionResponse {
+	results := make([]model.DecisionResult, len(checks))
+	for i, c := range checks {
+		reasons := []model.DecisionReason{}
+		if req.Options.IncludeReasons {
+			reasons = c.Reasons
+		}
+
+		results[i] = model.DecisionResult{CheckID: c.CheckID, Result: c.Result, Allow: c.Result == model.DecisionResultAllow, Reasons: reasons}
 	}
 
-	return model.CheckDecisionResponse{
-		RequestID: req.RequestID, DecisionID: uuid.New(), Result: result, Allow: allowed, Reasons: reasons,
-		Meta: model.DecisionMeta{
-			Subject: "user:" + req.Subject.ID.String(), Action: req.Action.Name,
-			Resource:      fmt.Sprintf("%s:%s", req.Resource.Type, req.Resource.ID),
-			PolicyVersion: s.fields.Version(), AuthorizationModelID: s.relations.ModelID(),
-			LatencyMS: time.Since(started).Milliseconds(),
-		},
-	}
+	return model.CheckDecisionResponse{RequestID: req.RequestID, DecisionID: uuid.New(), Results: results,
+		Meta: model.DecisionMeta{Subject: "user:" + req.Subject.ID.String(), PolicyVersion: s.fields.Version(), AuthorizationModelID: s.relations.ModelID(), LatencyMS: time.Since(started).Milliseconds()}}
 }
 
-// saveDecision сохраняет полный набор причин независимо от include_reasons в HTTP-запросе.
-func (s *Service) saveDecision(ctx context.Context, req model.CheckDecisionRequest, caller Caller, object, relation string, resp model.CheckDecisionResponse) error {
-	record := model.DecisionRecord{
-		DecisionID: resp.DecisionID, RequestID: req.RequestID, ClientID: caller.ClientID, SubjectID: req.Subject.ID,
-		Action: req.Action, Resource: req.Resource,
-		Result: resp.Result, Reasons: resp.Reasons, PolicyVersion: resp.Meta.PolicyVersion, AuthorizationModelID: resp.Meta.AuthorizationModelID,
-	}
-	if object != "" {
-		record.CheckedObject = &object
-		record.CheckedRelation = &relation
-	}
-
+func (s *Service) saveDecision(ctx context.Context, req model.CheckDecisionRequest, caller Caller, checks []model.StoredCheck, resp model.CheckDecisionResponse) error {
+	record := model.DecisionRecord{DecisionID: resp.DecisionID, RequestID: req.RequestID, ClientID: caller.ClientID, SubjectID: req.Subject.ID, Checks: checks, PolicyVersion: resp.Meta.PolicyVersion, AuthorizationModelID: resp.Meta.AuthorizationModelID}
 	if err := s.decisions.SaveDecision(ctx, record); err != nil {
 		return fmt.Errorf("save completed decision: %w: %w", ErrDecisionStoreUnavailable, err)
 	}
@@ -260,70 +246,143 @@ func (s *Service) verifySubject(ctx context.Context, caller Caller, subject mode
 	return nil
 }
 
-// evaluate применяет правила к подтверждённому пользователю. Создание shared разрешено зарегистрированному
-// пользователю. Для personal проверяется наличие личного пространства у владельца. Для остальных
-// операций отсутствие отношения сразу даёт deny. После разрешения FGA защищаем
-// владельца при изменении участников или проверяем всю маску полей при update.
-// Ошибка зависимости прерывает вычисление и сохраняет этап для аудита.
-func (s *Service) evaluate(ctx context.Context, req model.CheckDecisionRequest, object, relation string, a *attempt) (bool, []model.DecisionReason, error) {
-	if req.Resource.Type == model.ResourceTypeSpace && req.Action.Name == model.ActionNameCreate {
-		if *req.Resource.Attributes.SpaceType == model.SpaceKindShared {
-			return s.checkSharedSpace(ctx, req)
-		}
+// evaluate группирует основные отношения по согласованности. Проверки владельцев
+// зависят от результата can_manage_members и выполняются отдельным этапом.
+func (s *Service) evaluate(ctx context.Context, req model.CheckDecisionRequest, checks []model.StoredCheck, a *attempt) error {
+	mode := req.ConsistencyPreference()
 
-		return s.checkPersonalSpace(ctx, object, relation)
+	subject := "user:" + req.Subject.ID.String()
+
+	primary := make([]bool, len(checks))
+	if err := s.checkPrimary(ctx, subject, checks, mode, primary); err != nil {
+		return err
 	}
 
-	allowed, err := s.relations.CheckRelation(ctx, "user:"+req.Subject.ID.String(), relation, object, req.ConsistencyPreference())
-	if err != nil {
-		return false, nil, fmt.Errorf("%w: %w", ErrOpenFGAUnavailable, err)
+	members := ownerRelations(checks, primary)
+
+	owners := make([]bool, len(checks))
+	if len(members) > 0 {
+		a.at(stageCheckTargetOwner)
+
+		confirmed, err := s.checkRelations(ctx, members, mode, owners)
+		// Сохраняем подтверждённые ответы и при сбое следующей порции.
+		for _, member := range members[:confirmed] {
+			a.checks[member.index][fieldTargetIsOwner] = owners[member.index]
+		}
+
+		if err != nil {
+			return err
+		}
+	}
+
+	for i := range checks {
+		c := &checks[i]
+		if primary[i] && c.Action.Name == model.ActionNameUpdate {
+			a.at(stageCheckFields)
+		}
+
+		allowed, reasons, err := s.outcome(req.Subject.ID, *c, primary[i], owners[i])
+		if err != nil {
+			return err
+		}
+
+		c.Reasons = reasons
+
+		c.Result = model.DecisionResultDeny
+		if allowed {
+			c.Result = model.DecisionResultAllow
+		}
+	}
+
+	return nil
+}
+
+// indexedRelation связывает запрос OpenFGA с позицией действия в исходном пакете.
+type indexedRelation struct {
+	index int
+	query model.RelationCheck
+}
+
+// ownerRelations проверяет цель только после разрешения can_manage_members.
+func ownerRelations(checks []model.StoredCheck, primary []bool) []indexedRelation {
+	var members []indexedRelation
+
+	for i, c := range checks {
+		if primary[i] && c.Resource.Type == model.ResourceTypeMember {
+			members = append(members, indexedRelation{index: i, query: model.RelationCheck{
+				ID: "owner-" + strconv.Itoa(i), User: "user:" + c.Resource.ID.String(),
+				Object: *c.CheckedObject, Relation: string(model.RelationTypeOwner),
+			}})
+		}
+	}
+
+	return members
+}
+
+// checkRelations возвращает число подтверждённых запросов в начале группы.
+func (s *Service) checkRelations(ctx context.Context, group []indexedRelation, mode model.Consistency, answers []bool) (int, error) {
+	const batchLimit = 50
+
+	confirmed := 0
+
+	for chunk := range slices.Chunk(group, batchLimit) {
+		queries := make([]model.RelationCheck, len(chunk))
+		for j, item := range chunk {
+			queries[j] = item.query
+		}
+
+		results, err := s.queryRelations(ctx, queries, mode)
+		if err != nil {
+			return confirmed, fmt.Errorf("check relations: %w: %w", ErrOpenFGAUnavailable, err)
+		}
+
+		if len(results) != len(chunk) {
+			return confirmed, fmt.Errorf("incomplete relationship checks: %w", ErrOpenFGAUnavailable)
+		}
+
+		for j, item := range chunk {
+			answers[item.index] = results[j]
+		}
+
+		confirmed += len(chunk)
+	}
+
+	return confirmed, nil
+}
+
+// outcome применяет только ограничения, относящиеся к конкретному действию.
+func (s *Service) outcome(subject uuid.UUID, c model.StoredCheck, allowed, isOwner bool) (bool, []model.DecisionReason, error) {
+	if c.CheckedObject == nil {
+		return true, reason(model.ReasonAllowedForRegisteredUser, fmt.Sprintf(messageRegisteredUser, subject, c.Resource.ID)), nil
+	}
+
+	object, relation := *c.CheckedObject, *c.CheckedRelation
+	if relation == model.RelationHasPersonalSpace {
+		if allowed {
+			return false, reason(model.ReasonPersonalSpaceAlreadyExists, fmt.Sprintf(messagePersonalSpaceAlreadyExists, relation, object)), nil
+		}
+
+		return true, reason(model.ReasonFirstPersonalSpace, fmt.Sprintf(messageFirstPersonalSpace, relation, object)), nil
 	}
 
 	if !allowed {
-		return false, reason(model.ReasonDeniedByFGARelation, fmt.Sprintf(messageRelationAbsent, relation, object, req.Subject.ID)), nil
+		return false, reason(model.ReasonDeniedByFGARelation, fmt.Sprintf(messageRelationAbsent, relation, object, subject)), nil
 	}
 
-	if req.Resource.Type == model.ResourceTypeMember {
-		a.at(stageCheckTargetOwner)
-		return s.checkMembershipChangeTarget(ctx, req, object, relation, a)
+	if isOwner {
+		return false, reason(model.ReasonProtectedSpaceOwner, fmt.Sprintf(messageProtectedOwner, c.Resource.ID, object)), nil
 	}
 
-	reasons := reason(model.ReasonAllowedViaFGARelation, fmt.Sprintf(messageRelationPresent, relation, object, req.Subject.ID))
-	if req.Action.Name == model.ActionNameUpdate {
-		a.at(stageCheckFields)
-		return s.checkFields(req, reasons)
+	reasons := reason(model.ReasonAllowedViaFGARelation, fmt.Sprintf(messageRelationPresent, relation, object, subject))
+	if c.Action.Name == model.ActionNameUpdate {
+		return s.checkFields(c.DecisionCheck, reasons)
 	}
 
 	return true, reasons, nil
 }
 
-// checkSharedSpace подтверждает доступность закреплённой модели перед разрешением
-// создать общее пространство уже зарегистрированному пользователю.
-func (s *Service) checkSharedSpace(ctx context.Context, req model.CheckDecisionRequest) (bool, []model.DecisionReason, error) {
-	if err := s.relations.CheckModelAvailability(ctx); err != nil {
-		return false, nil, fmt.Errorf("check pinned model availability: %w: %w", ErrOpenFGAUnavailable, err)
-	}
-
-	return true, reason(model.ReasonAllowedForRegisteredUser, fmt.Sprintf(messageRegisteredUser, req.Subject.ID, req.Resource.ID)), nil
-}
-
-// checkPersonalSpace проверяет отметку подтверждённого владельца с повышенной согласованностью.
-// Отсутствие отметки разрешает создание. Само место занимает запись tuples при синхронизации.
-func (s *Service) checkPersonalSpace(ctx context.Context, owner, relation string) (bool, []model.DecisionReason, error) {
-	exists, err := s.relations.CheckRelation(ctx, owner, relation, owner, model.HigherConsistency)
-	if err != nil {
-		return false, nil, fmt.Errorf("check personal space: %w: %w", ErrOpenFGAUnavailable, err)
-	}
-
-	if exists {
-		return false, reason(model.ReasonPersonalSpaceAlreadyExists, fmt.Sprintf(messagePersonalSpaceAlreadyExists, relation, owner)), nil
-	}
-
-	return true, reason(model.ReasonFirstPersonalSpace, fmt.Sprintf(messageFirstPersonalSpace, relation, owner)), nil
-}
-
 // checkFields дополняет успешную проверку объекта; одно запрещённое имя отменяет весь update.
-func (s *Service) checkFields(req model.CheckDecisionRequest, reasons []model.DecisionReason) (bool, []model.DecisionReason, error) {
+func (s *Service) checkFields(req model.DecisionCheck, reasons []model.DecisionReason) (bool, []model.DecisionReason, error) {
 	forbidden, err := s.fields.CheckFields(string(req.Resource.Type), string(req.Action.Name), req.Action.Attributes.FieldMask)
 	if err != nil {
 		return false, nil, fmt.Errorf("check editable fields: %w: %w", ErrPolicyUnavailable, err)
@@ -336,20 +395,55 @@ func (s *Service) checkFields(req model.CheckDecisionRequest, reasons []model.De
 	return true, append(reasons, model.DecisionReason{Code: model.ReasonAllowedFields, Message: fmt.Sprintf(messageAllowedFields, req.Resource.Type, req.Action.Name, reasonFields(req.Action.Attributes.FieldMask))}), nil
 }
 
-// checkMembershipChangeTarget вызывается после проверки can_manage_members у инициатора.
-// Проверяет, является ли целевой пользователь владельцем пространства. Если да, изменение
-// его участия запрещено. Для остальных целей сохраняется уже проверенное право инициатора.
-func (s *Service) checkMembershipChangeTarget(ctx context.Context, req model.CheckDecisionRequest, object, relation string, a *attempt) (bool, []model.DecisionReason, error) {
-	isOwner, err := s.relations.CheckRelation(ctx, "user:"+req.Resource.ID.String(), string(model.RelationTypeOwner), object, req.ConsistencyPreference())
+func (s *Service) checkPrimary(ctx context.Context, subject string, checks []model.StoredCheck, mode model.Consistency, primary []bool) error {
+	var usual, personal []indexedRelation
+
+	shared := false
+
+	for i, c := range checks {
+		if c.CheckedObject == nil {
+			shared = true
+			continue
+		}
+
+		item := indexedRelation{index: i, query: model.RelationCheck{
+			ID: "primary-" + strconv.Itoa(i), User: subject, Object: *c.CheckedObject, Relation: *c.CheckedRelation,
+		}}
+		if *c.CheckedRelation == model.RelationHasPersonalSpace && mode != model.HigherConsistency {
+			personal = append(personal, item)
+		} else {
+			usual = append(usual, item)
+		}
+	}
+
+	if shared {
+		if err := s.relations.CheckModelAvailability(ctx); err != nil {
+			return fmt.Errorf("check pinned model availability: %w: %w", ErrOpenFGAUnavailable, err)
+		}
+	}
+
+	if _, err := s.checkRelations(ctx, usual, mode, primary); err != nil {
+		return err
+	}
+
+	if _, err := s.checkRelations(ctx, personal, model.HigherConsistency, primary); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func (s *Service) queryRelations(ctx context.Context, queries []model.RelationCheck, mode model.Consistency) ([]bool, error) {
+	if len(queries) != 1 {
+		return s.relations.BatchCheck(ctx, queries, mode)
+	}
+
+	q := queries[0]
+
+	allowed, err := s.relations.CheckRelation(ctx, q.User, q.Relation, q.Object, mode)
 	if err != nil {
-		return false, nil, fmt.Errorf("check protected membership: %w: %w", ErrOpenFGAUnavailable, err)
+		return nil, err
 	}
 
-	a.fields[fieldTargetIsOwner] = isOwner
-
-	if isOwner {
-		return false, reason(model.ReasonProtectedSpaceOwner, fmt.Sprintf(messageProtectedOwner, req.Resource.ID, object)), nil
-	}
-
-	return true, reason(model.ReasonAllowedViaFGARelation, fmt.Sprintf(messageRelationPresent, relation, object, req.Subject.ID)), nil
+	return []bool{allowed}, nil
 }
