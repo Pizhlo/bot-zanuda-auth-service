@@ -133,7 +133,7 @@ func NewClient(opts ...option) (*Client, error) {
 func (c *Client) Connect(ctx context.Context) error {
 	fgaClient, err := openFGAClient.NewSdkClient(&openFGAClient.ClientConfiguration{
 		ApiUrl:     c.apiURL,
-		HTTPClient: &http.Client{Timeout: c.requestTimeout},
+		HTTPClient: &http.Client{Timeout: c.requestTimeout, Transport: batchTransport{http.DefaultTransport}},
 	})
 	if err != nil {
 		return fmt.Errorf("fga: error creating client: %w", err)

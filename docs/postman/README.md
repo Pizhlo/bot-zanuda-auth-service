@@ -1,130 +1,116 @@
-# Ручная проверка BZ-167 через Postman
+# BZ-236. Проверка прав через Postman
 
-Итоговый endpoint: `POST {{base_url}}/api/v0/decisions/check`. Маршрут зарегистрирован через существующую группу `apiv0`; `/v0/decisions/check` не является алиасом. Проверка возвращает решение и ничего не меняет в заметке, напоминании или отношениях.
+[Импортировать коллекцию BZ-236](BZ-236.postman_collection.json) · [Контракт и примеры HTTP](../decisions-api.md)
 
-# TMP DIR: /tmp/bz167-migration.T0JWjM
+Сервис отвечает на `POST {{base_url}}/api/v0/decisions/check`. Один запрос описывает 1–100 действий **одного** пользователя. Решение попадает в историю. Сервис не переименовывает пространство, не меняет роли и не останавливает напоминание.
 
-## Подготовка
+## 1. Подготовьте изолированное локальное окружение
 
-1. Подними привычное локальное окружение и сервис. Применённая строгая FGA-модель должна соответствовать `fga/auth-model.fga` текущей сборки. После изменения модели опубликуй её штатным инструментом и укажи полученный `openfga.model_id`; старый model ID не пройдёт `EnsureDecisionModel`. Для существующих пространств используй [порядок миграции](../space-types-migration.md).
-2. Нужен активный сервисный клиент, например `bot`, с разрешённым scope `bot` и соответствующим секретом в Vault.
-3. Нужен уже зарегистрированный Telegram-пользователь: его Telegram ID в заголовке должен соответствовать внутреннему UUID `subject.id` в PostgreSQL. Login выдаёт сервисный токен, но не создаёт этого пользователя. Для проверок ролей подготовь отдельных owner/editor/viewer через штатные тестовые данные внешнего Python-репозитория.
-4. Для положительных проверок в FGA должны существовать owner пространства, его маркер `shared` или `personal`, parent-связь записи с пространством и owner записи. Доступ к настоящим текстам заметок сервису не нужен.
-5. В Postman выбери Import и импортируй [BZ-167.postman_collection.json](BZ-167.postman_collection.json). Заполни переменные коллекции:
+Используйте тестовые БД и хранилище OpenFGA. Понадобятся auth-service из BZ-236 и соседний репозиторий [pytests из BZ-237](https://github.com/Pizhlo/bot-zanuda-pytests/tree/BZ-237). Для сервиса и pytests подготовьте согласованные локальные `config.yaml` по [инструкции запуска](../../README.md). Проверьте адреса PostgreSQL, OpenFGA, RabbitMQ и Vault, имя хранилища и порт HTTP. Для чистой БД нужна актуальная миграция 000006 с `checks JSONB`. В OpenFGA используйте [модель этой версии](../../fga/auth-model.fga) и её действующий model ID.
 
-| Переменная | Значение |
+В первом терминале из auth-service выполните следующие команды. Дождитесь готовности сервиса.
+
+```sh
+make containers-up
+make run
+```
+
+Во втором терминале из pytests с установленным окружением Python 3.13 и uv загрузите SQL.
+
+```sh
+make test-data-auth-service-up
+```
+
+Файлы `testdata/auth-service/*.up.sql` создают тестовые пары пользователя и Telegram, пространства, членство и заметки в PostgreSQL. Сам по себе этот шаг не создаёт тестовый граф OpenFGA и чужое напоминание из `test_viewer_record_batch`. Данные `actors`, `spaces` и `foreign_records` удаляются после pytest. Идентификаторы из старого прогона не подходят.
+
+## 2. Получите временные роли и записи
+
+В том же терминале pytests выполните блок целиком в bash или zsh. Он открывает существующие фикстуры BZ-237 с их штатной очисткой. Получатся три зарегистрированных пользователя, shared с владельцем, администратором и зрителем, personal владельца и две записи владельца в shared. В БД не требуются тексты этих записей.
+
+```sh
+uv run --frozen python - <<'PY'
+from contextlib import ExitStack, contextmanager
+from inspect import unwrap
+from src.models.decision import Role
+from tests.fixtures.decision_actors import registered_actors
+from tests.fixtures.decision_records import foreign_records
+from tests.fixtures.decisions import spaces
+from tests.fixtures.openfga import openfga
+
+with ExitStack() as stack:
+    client = stack.enter_context(contextmanager(unwrap(openfga))())
+    actors = stack.enter_context(registered_actors((Role.OWNER, Role.ADMIN, Role.VIEWER)))
+    graph = stack.enter_context(contextmanager(unwrap(spaces))(client, actors))
+    note, reminder = stack.enter_context(contextmanager(unwrap(foreign_records))(client, actors, graph))
+    values = dict(shared_space_id=graph["shared"], personal_space_id=graph["personal"],
+                  note_id=note, reminder_id=reminder)
+    for role, actor in actors.items():
+        values[role.value + "_id"] = actor.user_id
+        values[role.value + "_telegram_id"] = str(actor.telegram_id)
+    for key, value in values.items():
+        print(f"{key} = {value}")
+    print("Оставьте терминал открытым. После проверки нажмите Enter для очистки.")
+    with open("/dev/tty") as terminal:
+        terminal.readline()
+PY
+```
+
+Оставьте терминал открытым до конца работы. Блок использует подключение из pytests и временные UUID. Не запускайте его на рабочей БД. Для собственного подготовленного графа можно указать существующие ID с теми же ролями и отношениями. Пары идентификаторов находятся в `users.telegram.user_id` и `users.telegram.tg_id`. Членство и родительские связи должны существовать именно в OpenFGA.
+
+## 3. Импортируйте коллекцию и получите токен
+
+В Postman выберите **Import → Files** и откройте [BZ-236.postman_collection.json](BZ-236.postman_collection.json). Используйте локальные значения переменных коллекции. Проверьте, что одноимённые переменные окружения их не перекрывают. Не публикуйте секрет и полученный токен.
+
+| Переменные | Откуда взять |
 |---|---|
-| `base_url` | Адрес запущенного auth-service, например `http://localhost:8080`; порт соответствует `server.port` |
-| `client_id`, `client_secret` | Данные сервисного клиента |
-| `telegram_user_id`, `subject_id` | Согласованная пара Telegram ID и внутреннего UUID проверяемого пользователя |
-| `shared_space_id`, `personal_space_id` | UUID существующих общего и личного пространств |
-| `note_id`, `reminder_id` | UUID записей внутри общего пространства |
-| `space_owner_id`, `target_user_id` | UUID владельца общего пространства и другого участника |
-| `other_subject_id`, `other_telegram_user_id` | Другие корректные идентификаторы для отрицательных проверок |
+| `base_url` | Корень адреса запущенного сервиса без завершающего слеша и пути API. По умолчанию `http://127.0.0.1:8080` |
+| `client_id`, `client_secret` | Активный сервисный клиент со scope `bot`. По умолчанию клиент `bot`. В локальном Vault возьмите `api_key` по пути `<auth_clients_path>/<client_id>` в настроенном KV mount |
+| `owner_id`, `owner_telegram_id` | Пара владельца из терминала |
+| `viewer_id`, `viewer_telegram_id` | Пара зрителя из терминала |
+| `admin_id`, `admin_telegram_id` | Пара администратора из терминала |
+| `shared_space_id`, `personal_space_id`, `note_id`, `reminder_id` | Остальные четыре строки из терминала |
+| `actor_role` | Для запроса «Общее пространство — сменить пользователя» выберите `viewer`, `admin` или `owner`. Остальные сценарии выбирают нужную пару автоматически |
+| `service_token`, `empty_uuid` | Оставьте исходные значения. Первое поле заполняет Login. Нулевой UUID нужен только для отрицательного запроса |
 
-ID ресурсов — полноценные UUID, не `n_1001` или `s_10`. Секреты и токены заполняй локально в Postman; шаблон коллекции их не содержит.
+Отправьте **Авторизация → Login**. При HTTP 200 скрипт сохраняет `access_token` в `service_token`. Решения наследуют Bearer Auth коллекции, кроме явной проверки без токена. Login не регистрирует Telegram-пользователей. Если срок действия токена истёк, повторите Login.
 
-В запросе **07** `target_user_id` подставляется в `resource.id` — UUID пользователя, чью роль проверяем. Если переменная пустая или не подставилась, ответ будет `400` с `message: "resource.id must be a nonzero UUID"`. После заполнения UUID этот запрос по-прежнему должен вернуть `400`, но уже с `message: "action.attributes.role must be viewer, editor or admin for member add/edit"`: он специально проверяет запрещённое назначение `owner`.
+## 4. Проверьте решения
 
-Конфигурационные бюджеты можно задать так; при отсутствии полей или нулевых значениях используются эти же defaults:
+Запускайте запросы кнопкой **Send** или всю коллекцию через **Run collection** с одной итерацией. Ожидания приведены в описаниях запросов. Результаты видны в **Test Results**. Перед каждым решением создаётся один UUID для `X-Request-ID` и `request_id`. Для создания пространства и неизвестной заметки генерируются отдельные новые UUID.
 
-```yaml
-openfga:
-  request_timeout: 5s
-audit:
-  delivery_timeout: 1s
-```
-
-Это дополнения к существующим разделам, а не полный конфигурационный файл. Отрицательные значения отклоняются при загрузке. Более ранний deadline вызывающего кода имеет приоритет.
-
-## Получить токен
-
-Отправь запрос Login из коллекции:
-
-```http
-POST {{base_url}}/api/v0/auth/login
-Content-Type: application/json
-```
-
-```json
-{
-  "grant_type": "client_credentials",
-  "client_id": "{{client_id}}",
-  "client_secret": "{{client_secret}}",
-  "scope": "bot"
-}
-```
-
-Из ответа HTTP 200 скопируй `access_token` в переменную `service_token`. Проверки наследуют Bearer Auth коллекции; префикс `Bearer` вручную в эту переменную добавлять не надо.
-
-## Создание пространства пользователем
-
-Запросы 13–15 в коллекции проверяют `space:create` с новым UUID ресурса. Используй тот же сервисный токен и пару `telegram_user_id` / `subject_id`. В запросе 13 `resource.attributes.space_type` равен `shared` и ожидается HTTP 200 с `allow: true`. В запросе 14 тип `personal` даёт HTTP 200. Для владельца уже синхронизированного личного пространства ожидай `allow: false` и `personal_space_already_exists`. Для пользователя без личного пространства ожидай `allow: true` и `first_personal_space`. Повтор одного check до синхронизации даст тот же результат. В запросе 15 тип пропущен и ожидается HTTP 400 с именем поля. Синхронизация личного пространства, которое бизнес-система создала при регистрации, выполняется через `resources/update`.
-
-Для каждого запроса в папке «Проверки» Postman сам подставляет один новый UUID в заголовок `X-Request-ID` и поле `request_id` тела. Если токен просрочен, ищи отказ по UUID из заголовка ответа `X-Request-ID`.
-
-## Основная проверка
-
-В запросах коллекции уже заданы заголовки `Content-Type: application/json` и `X-Telegram-User-Id: {{telegram_user_id}}`. Авторизация использует `{{service_token}}`.
-
-`telegram_user_id` используется во вкладке **Headers**, даже если его нет в JSON Body. Заполни его во вкладке **Variables** самой коллекции: это числовой Telegram ID, соответствующий `subject_id` в PostgreSQL. Если переменная пустая или заголовок отключён, запрос вернёт HTTP 400:
-
-```json
-{
-  "error_code": "invalid_request",
-  "message": "X-Telegram-User-Id header is required",
-  "request_id": "5dd9cb63-5c64-4c27-b9f8-c9d9be3bb67e"
-}
-```
-
-Для нечислового ID сообщение объясняет требуемый формат; для ошибок полей тела указывается JSON-путь и ограничение. Если ошибок несколько, исправляй их последовательно по ответам. Запрос «12 — отсутствует Telegram-заголовок» проверяет этот сценарий с корректным телом и сервисным токеном.
-
-```json
-{
-  "request_id": "{{$guid}}",
-  "subject": {"type": "user", "id": "{{subject_id}}"},
-  "action": {"name": "update", "attributes": {"field_mask": ["text", "title"]}},
-  "resource": {"type": "note", "id": "{{note_id}}"},
-  "options": {"include_reasons": true, "consistency": "higher_consistency"}
-}
-```
-
-Для owner/editor ожидается HTTP 200, `result: "allow"`, `allow: true`, причины `allowed_via_fga_relation` и `allowed_fields`. В `meta.resource` должен быть UUID проверяемой заметки, в `authorization_model_id` — закреплённая модель. Для viewer та же операция даёт HTTP 200 с deny; для него `read` должен быть разрешён.
-
-При смене пользователя меняй одновременно `telegram_user_id` и `subject_id`. Сервисный токен может оставаться тем же: это токен bot-клиента, а не Telegram-пользователя.
-
-## Что проверить
-
-| Изменение запроса/условий | Ожидание |
+| Папка или сценарий | Ожидаемое поведение |
 |---|---|
-| У пользователя есть update, маска `text,title,timestamp` | 200 deny, `forbidden_fields`; вся операция запрещена |
-| Reminder, update, маска `title,remind_at` | 200 allow при наличии права update |
-| Reminder, stop без `field_mask` | 200 allow для editor/владельца; напоминание фактически не меняется |
-| Owner personal запрашивает space:delete | 200 deny |
-| Owner personal запрашивает delete записи внутри personal | 200 allow; для этой проверки подставь UUID личной записи |
-| Owner/admin shared меняет участие owner | 200 deny, `protected_space_owner` |
-| Member:add/edit с `role: "owner"` | 400 `invalid_request` |
-| Member:add/edit без role или member:remove с role | 400 `invalid_request` |
-| Update с пустой/отсутствующей маской; read с маской | 400 `invalid_request` |
-| `include_reasons: false` | `reasons: []` при завершённом решении |
-| Корректный заголовок, другой `subject.id` | 403 `subject_mismatch` |
-| Диагностический `subject.attributes.telegram_user_id` не равен заголовку | 400 `invalid_request` |
-| Неизвестное поле, `null`, невалидный UUID | 400 `invalid_request` |
-| Нет токена или токен просрочен | 401 `unauthorized` |
-| Валидный токен, но клиент неактивен или scope запрещён | 403 `forbidden` |
-| Telegram ID не зарегистрирован | 404 `user_not_found` |
-| Корректный, но отсутствующий в FGA UUID записи | 200 deny |
-| Два запроса с одним явно заданным `request_id` | Новый `decision_id` каждый раз; решение вычисляется заново |
+| Одиночные проверки | Разрешённые поля заметки и напоминания, запрет timestamp, остановка своего напоминания, чтение без причин, защита personal. Создание shared разрешено. Первый personal для viewer разрешён, второй для владельца запрещён |
+| Все разрешены / все запрещены | HTTP 200 для обоих пакетов. Проверяются все элементы, порядок и причины |
+| Зритель и чужие записи | Чтение заметки разрешено, остановка напоминания запрещена, чтение того же напоминания разрешено. При `include_reasons=true` коды отражают эти решения. При `false` и без `options` каждый `reasons` пуст. Сохранён также вариант с двумя чтениями в начале |
+| Смешанные причины | `rename` — deny с `forbidden_fields`, `A` — allow с `allowed_via_fga_relation`, `missing` — deny с `denied_by_fga_relation`, `a` — allow с `allowed_via_fga_relation` |
+| Повторные чтения | Один ресурс, три отдельных результата с исходными ID |
+| Права участников | Администратор может изменить роль зрителя. Для владельца — deny с `protected_space_owner` |
+| Граничные значения | Скрипт генерирует чтения одного пространства с уникальными ID. Для 1, 50, 51 и 100 ожидается HTTP 200. Для 0 и 101 — HTTP 400 |
+| Ошибки валидации | HTTP 400 `invalid_request` для неверных ID, формата, типа, роли и маски. U+0000 даёт путь `checks[1].action.attributes.field_mask[1]`. Решения и частичных результатов нет |
+| Ошибки аутентификации и идентификации | Без токена — 401, при подмене субъекта — 403, без заголовка Telegram или при несовпадении его копии — 400 |
 
-При `include_reasons: true` проверка отношений объясняет, что именно проверено: `OpenFGA allowed relation "can_update" on note:<UUID> for user:<UUID>` или аналогичное сообщение с `denied`. Для создания записи и управления участниками проверяется родительский `space`. Сообщение не определяет роль пользователя или путь наследования права. Проверка полей перечисляет только имена из присланной маски: `Allowed fields for note:update: text, title`; при запрете — `Forbidden fields for note:update: timestamp`. Имена отсортированы, дубли убраны.
+## 5. Сверьте историю и завершите работу
 
-Обычный deny — HTTP 200. Ошибки 4xx/5xx содержат `error_code`, безопасное `message` и, когда разобран, `request_id`; в них нет `allow`, `result`, `decision_id`.
+Скопируйте оба UUID из успешного ответа. В psql, подключённом к **той же тестовой БД**, выполните запрос и введите UUID по приглашениям.
 
-Чтобы вручную проверить 503, сначала запусти сервис с доступным локальным FGA, затем сделай FGA недоступным и отправь check существующей записи. Ожидается `503 openfga_unavailable`; сетевое ожидание ограничено `openfga.request_timeout`. Если FGA недоступен уже при запуске, сервис может не стартовать — это другая проверка. У member два последовательных FGA-check, поэтому таймаут одного обращения не является общим SLA HTTP-запроса.
+```sql
+\prompt 'request_id ' request_id
+\prompt 'decision_id ' decision_id
+SELECT decision_id, request_id, subject_id, client_id, created_at,
+       policy_version, authorization_model_id, jsonb_pretty(checks) AS checks
+FROM auth.decisions
+WHERE request_id = :'request_id'::uuid
+  AND decision_id = :'decision_id'::uuid;
+```
+
+Ожидается одна строка, UUID субъекта из тела запроса, версии из `meta` и все действия в исходном порядке. JSONB сохраняет полные причины и при скрытых объяснениях в HTTP. При повторе одного `request_id` возможны разные `decision_id`. Для ошибочного запроса с новым UUID проверьте отсутствие строки только по `request_id`.
+
+Нажмите Enter в терминале подготовки. Фикстуры уберут временные отношения и пользователей. История ручных решений и базовый SQL остаются в тестовой БД. Очистите локальные значения секрета и токена в Postman. Остановите запущенный вами сервис и его зависимости по [инструкции репозитория](../../README.md).
 
 ## Если нужно подготовить минимальные отношения вручную
 
-Используй локальные тестовые данные и существующий `POST /api/v0/resources/update`. Для нового shared сначала получи allow от check с `action.name=create`, `resource.type=space`, новым UUID ресурса; скопируй `decision_id` в следующий запрос. Владелец должен совпадать с пользователем из заголовка.
+Для отдельной проверки синхронизации вне коллекции возьмите новые UUID объектов. Используйте локальные тестовые данные и существующий `POST /api/v0/resources/update`. Для нового shared сначала получи allow от check с `checks[0].action.name=create`, `checks[0].resource.type=space`, новым UUID ресурса; скопируй `decision_id` в следующий запрос. Владелец должен совпадать с пользователем из заголовка.
 
 ```json
 {
@@ -132,14 +118,14 @@ Content-Type: application/json
   "idempotency_key": "{{$guid}}",
   "decision_id": "UUID из ответа check",
   "resource": {"type": "space", "id": "{{shared_space_id}}", "attributes": {"space_type": "shared"}},
-  "relations": {"owner": {"type": "user", "id": "{{subject_id}}"}},
+  "relations": {"owner": {"type": "user", "id": "{{owner_id}}"}},
   "operation": "create",
   "change_type": "resource_added",
   "context": {"source_service": "postman", "event_type": "SPACE_CREATED"}
 }
 ```
 
-Для note сначала проверь `note:create` с будущим `note_id` и `resource.attributes.space_id={{shared_space_id}}`. Затем синхронизируй создание:
+Для note сначала проверь `note:create` с будущим `note_id` и `checks[0].resource.attributes.space_id={{shared_space_id}}`. Затем синхронизируй создание:
 
 ```json
 {
@@ -148,7 +134,7 @@ Content-Type: application/json
   "decision_id": "UUID из ответа note:create check",
   "resource": {"type": "note", "id": "{{note_id}}"},
   "relations": {
-    "owner": {"type": "user", "id": "{{subject_id}}"},
+    "owner": {"type": "user", "id": "{{owner_id}}"},
     "parent": {"type": "space", "id": "{{shared_space_id}}"}
   },
   "operation": "create",

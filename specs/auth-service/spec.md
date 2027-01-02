@@ -16,11 +16,11 @@ The current service provides:
 
 1. Service-token issuance using client credentials.
 2. Resource and relationship synchronization to OpenFGA.
-3. Single-action authorization through `POST /api/v0/decisions/check`.
+3. Multi-action authorization through `POST /api/v0/decisions/check`.
 
 - OpenFGA is the authoritative relationship and authorization model for spaces, notes, reminders, and members.
 - The current implemented resource synchronization API writes relationships to OpenFGA.
-- The single-check API follows the contract below; unfinished legacy check routes are not public aliases.
+- The decision API follows the contract below; unfinished legacy check routes are not public aliases.
 
 ## Architecture Overview
 
@@ -58,7 +58,7 @@ The OpenFGA model defines the following space roles:
 
 ### Action Categories
 
-The following actions belong to the single-check API.
+The following actions belong to the decision API.
 
 **Spaces:** create/read/update/delete; personal space deletion is always forbidden.
 
@@ -390,19 +390,21 @@ The implementation SHALL include table-driven tests for:
 - conflict returning HTTP 409 with exactly one terminal operational HTTP audit event for the rejected attempt, no new authorization decision and no OpenFGA writes;
 - only the reservation owner calling OpenFGA.
 
-## Single-action Authorization API
+## Multi-action Authorization API
 
-`POST /api/v0/decisions/check` accepts one action and returns one complete decision. It does not mutate business data, create users or write FGA tuples. The unfinished `/api/v0/resources/decisions/check` route is removed.
+`POST /api/v0/decisions/check` accepts one subject and 1–100 independent actions. Root action/resource is invalid even for one check. Authenticate and require bot scope before reading JSON, validate every item before authorization and resolve identity once. It does not mutate business data, create users or write FGA tuples. The unfinished `/api/v0/resources/decisions/check` route is removed.
 
 ### Trusted caller and strict request
 
 Decision checks, note filtering and resource updates SHALL require a valid active service-client JWT with scope `bot`. Scope is a space-separated list. Token verification precedes user lookup. `X-Telegram-User-Id` SHALL be a positive decimal identifier from the trusted bot route, mapped to an internal UUID. The mapped UUID SHALL equal subject.id and SHALL be used consistently in checks and audit.
 
-Required JSON fields: request_id (nonzero UUID), subject.type (`user`), subject.id (nonzero UUID), action.name, resource.type, resource.id (nonzero UUID even for create). Unknown fields, unknown attributes, nulls and wrong types SHALL be rejected with 400. There is no subject.relation, is_admin or top-level user_id.
+Required JSON fields: request_id (nonzero UUID), subject.type (`user`), subject.id (nonzero UUID), checks (array of 1–100 items). Each item requires a case-sensitive unique check_id matching `^[A-Za-z0-9-]{1,36}$`, action.name, resource.type and resource.id (nonzero UUID even for create). Action/resource paths below are relative to checks[i]. Options and context are common. Repeating actions or mixing object types is valid. Unknown fields, unknown attributes, nulls and wrong types SHALL be rejected with 400. There is no subject.relation, is_admin or top-level user_id.
 
 Optional subject.attributes accepts only telegram_user_id, which must match the header. A mismatch in this diagnostic attribute returns HTTP 400 invalid_request; subject.id differing from the trusted database identity returns HTTP 403 subject_mismatch. Optional context accepts service/client/ip/trace_id/time; ip and time use IP/RFC3339 syntax and are informational only. Optional objects may be omitted or empty. Explicit null is invalid.
 
-Action attributes: field_mask (nonempty array of nonempty names) is mandatory only for update; role is required only for member:add/edit and must be viewer/editor/admin. Resource attributes: space_id is required for note/reminder:create and member actions; optional for existing note/reminder, where it never replaces the stored parent. space:create requires resource.attributes.space_type (shared or personal). Other actions reject this attribute. The type of an existing space comes from trusted synchronization.
+Action attributes: field_mask (nonempty array of nonempty names without U+0000) is mandatory only for update; role is required only for member:add/edit and must be viewer/editor/admin. Resource attributes: space_id is required for note/reminder:create and member actions; optional for existing note/reminder, where it never replaces the stored parent. space:create requires resource.attributes.space_type (shared or personal). Other actions reject this attribute. The type of an existing space comes from trusted synchronization.
+
+A field_mask name containing U+0000 cannot be stored in JSONB. Reject the entire request at decode_request before evaluating access with HTTP 400 invalid_request and the path checks[i].action.attributes.field_mask[j]. Other nonempty names remain subject to the field policy, including unknown names.
 
 ### Action mapping
 
@@ -422,17 +424,19 @@ For member actions resource.id is target_user_id; owner targets are forbidden fo
 
 The order is authentication, structural validation, trusted identity, FGA permission, protected member-owner check, then Casbin for update. A relational deny short-circuits field checks. Any forbidden field denies the entire operation. Mask order and duplicate names do not change semantics. Technical/unknown nonempty field names cause 200 deny, while malformed masks cause 400.
 
+Group compatible relations in OpenFGA BatchCheck requests within the server limit (50). A singleton may use Check. Use separate internal correlation IDs for primary and target-owner stages. Match exactly one boolean per ID regardless of order. Missing, unexpected, ambiguous or errored results fail the entire request with 503 openfga_unavailable. A deny skips only the dependent stages for that item. No partial response or partial persistence is allowed. Each outcome and explanation matches the equivalent single-item request under unchanged data. Multiple calls do not form a snapshot.
+
 ### Options and replay
 
 include_reasons defaults to false. consistency accepts higher_consistency (default) and minimize_latency, applied to FGA queries including target-owner checks. A personal space creation check always uses higher_consistency. minimize_latency can observe stale relationships. Every request is computed again and receives a new decision_id, including requests reusing request_id. Auth-service does not cache decisions. For shared space creation the service reads the pinned model. When that read fails it returns 503 openfga_unavailable and does not save a decision.
 
 ### Authorization response
 
-Before returning a completed check, auth-service SHALL insert its allow or deny into PostgreSQL auth.decisions, keyed by decision_id. Store request_id (nonunique), database creation time, authenticated caller, internal subject UUID, action and its attributes, requested resource, requested space_type for space:create, and parent ID if supplied, checked FGA object/relation if applicable, result, computed reasons and both policy versions. include_reasons governs only the response. An insert failure SHALL return HTTP 503 decision_store_unavailable without a decision. An invalid or unauthorized request does not produce a decision row. Operation-time verification is a separate change.
+Before returning HTTP 200 insert one row in auth.decisions with decision_id (UUID primary key), request_id (nonunique index), created_at (server time), client_id, subject_id, policy_version, authorization_model_id and checks JSONB NOT NULL constrained to an array of length 1–100. In input order store check_id, action and resource with attributes, checked_object and checked_relation (both null for shared creation), result and complete reasons including messages regardless of include_reasons. Invalid requests and failed evaluation create no row. An unconfirmed insert returns 503 decision_store_unavailable.
 
 When authentication rejects a decision check, the middleware SHALL leave the body unread. The optional X-Request-ID request header supplies the correlation ID when it contains one nonzero UUID. The service SHALL return that ID in the JSON request_id on authentication rejection. With a missing, invalid, zero or repeated header, the service SHALL generate a UUID and omit request_id from that rejection JSON. The X-Request-ID response header, warning and terminal audit event SHALL use the same correlation UUID. After authentication the required JSON request_id identifies the decision, including when it differs from the header.
 
-Completed checks return HTTP 200 with request_id, a new UUID decision_id, string result (allow/deny), matching boolean allow, reasons (always an array) and meta. Meta contains trusted subject, requested action/resource as type:UUID, policy_version, authorization_model_id and nonnegative latency_ms. For create/member the checked FGA object may differ from meta.resource and is recorded separately in audit. For shared space creation, meta.authorization_model_id identifies the pinned model read from OpenFGA. The service performs no object or relation check for this operation and leaves both audit values empty.
+Any completed mix including all denials returns HTTP 200 with request_id, new decision_id, results and meta. Results contain one entry per check in input order with the same check_id, string result (allow/deny), matching boolean allow and array reasons. There is no aggregate result or allow. The pair (decision_id, check_id) identifies an outcome. Meta contains only trusted subject, policy_version, authorization_model_id and nonnegative latency_ms for the request.
 
 With include_reasons=false, reasons is []. With true, reasons contains stable code/message objects: allowed_via_fga_relation and allowed_fields for an allowed update, allowed_for_registered_user for shared space:create, first_personal_space or personal_space_already_exists for personal space:create, denied_by_fga_relation, forbidden_fields or protected_space_owner for a denial. Messages SHALL NOT claim an unobserved role-inheritance path. A denial explains the final failing stage, not previous successful stages.
 
@@ -442,9 +446,9 @@ Policy version is derived from the actual embedded Casbin model and policy. Inva
 
 ### Error response
 
-Check errors use `{error_code,message,request_id?}` without result/allow. request_id is included only when parsed. Invalid requests/headers/masks/attributes use 400 invalid_request; missing or invalid JWT uses 401 unauthorized; missing client access/scope uses 403 forbidden; subject mismatch uses 403 subject_mismatch; unknown Telegram user uses 404 user_not_found, without registration. Dependency failures use 503 identity_store_unavailable/openfga_unavailable/policy_unavailable/decision_store_unavailable. Unexpected failures use safe 500 internal_error.
+Check errors use `{error_code,message,request_id?}` without decision_id, results, result or allow. request_id is included only when parsed. Invalid requests/headers/masks/attributes use 400 invalid_request; missing or invalid JWT uses 401 unauthorized; missing client access/scope uses 403 forbidden; subject mismatch uses 403 subject_mismatch; unknown Telegram user uses 404 user_not_found, without registration. Dependency failures use 503 identity_store_unavailable/openfga_unavailable/policy_unavailable/decision_store_unavailable. Unexpected failures use safe 500 internal_error.
 
-Validation errors SHALL keep HTTP 400 and error_code="invalid_request" while identifying the invalid header or body field and the violated constraint in message. Missing or empty X-Telegram-User-Id SHALL report "X-Telegram-User-Id header is required"; malformed IDs SHALL describe the positive decimal int64 format. The optional subject.attributes.telegram_user_id SHALL be identified when malformed or different from the header. Known DTO, JSON decoding and operation-validation failures SHALL name their JSON path and expected type/constraint, including invalid/empty UUIDs, null and array elements. For example, an empty member target ID SHALL report "resource.id must be a nonzero UUID". Unknown fields SHALL identify the containing known object without reflecting the untrusted field name. Unreadable, oversized or syntactically malformed JSON bodies SHALL have a safe body-level explanation; syntax errors MAY include a byte offset. For POST /api/v0/decisions/check, every JSON object SHALL use the exact field names defined by its DTO. Each name may appear only once per object. A noncanonical spelling, repeated key or case collision SHALL return HTTP 400 invalid_request even when the values match. The service SHALL reject the request before decision evaluation, make no OpenFGA or field-policy call, and save no decision. Null remains invalid anywhere. On a rejected body, only a single canonical, successfully parsed nonzero request_id may identify the request. If that key is repeated or has a case variant, the error body SHALL omit request_id and the header and audit SHALL use transport correlation. Return one validation failure at a time. Public messages SHALL contain only deliberately constructed validation details, without supplied values, raw parser/dependency errors or internal wrapping context. The authentication order, error envelope and dependency-error messages remain unchanged.
+Validation errors SHALL keep HTTP 400 and error_code="invalid_request" while identifying the invalid header or body field and the violated constraint in message. Missing or empty X-Telegram-User-Id SHALL report "X-Telegram-User-Id header is required"; malformed IDs SHALL describe the positive decimal int64 format. The optional subject.attributes.telegram_user_id SHALL be identified when malformed or different from the header. Known DTO, JSON decoding and operation-validation failures SHALL name their JSON path and expected type/constraint, including invalid/empty UUIDs, null and array elements. For example, an empty member target ID SHALL report "checks[0].resource.id must be a nonzero UUID". Unknown fields SHALL identify the containing known object without reflecting the untrusted field name. Unreadable, oversized or syntactically malformed JSON bodies SHALL have a safe body-level explanation; syntax errors MAY include a byte offset. For POST /api/v0/decisions/check, every JSON object SHALL use the exact field names defined by its DTO. Each name may appear only once per object. A noncanonical spelling, repeated key or case collision SHALL return HTTP 400 invalid_request even when the values match. The service SHALL reject the request before decision evaluation, make no OpenFGA or field-policy call, and save no decision. Null remains invalid anywhere. On a rejected body, only a single canonical, successfully parsed nonzero request_id may identify the request. If that key is repeated or has a case variant, the error body SHALL omit request_id and the header and audit SHALL use transport correlation. Return one validation failure at a time. Public messages SHALL contain only deliberately constructed validation details, without supplied values, raw parser/dependency errors or internal wrapping context. The authentication order, error envelope and dependency-error messages remain unchanged.
 
 This new envelope SHALL NOT replace existing synchronization/other endpoint envelopes. New synchronization invariant failures use the existing resource-envelope with validation HTTP 400; existing resource conflicts preserve HTTP 409.
 
@@ -472,21 +476,7 @@ The service SHALL return the effective scopes in the successful login response.
 
 ## Audit Record Contract
 
-For every completed OpenFGA authorization check, including both `allow` and `deny` decisions, the service SHALL create an audit record.
-
-Every completed authorization decision audit record SHALL contain:
-
-- Caller identity.
-- Internal subject user ID.
-- Action.
-- Checked OpenFGA object and relation when a relation was evaluated. Shared space creation only checks model availability and leaves both values empty.
-- Decision.
-- Timestamp.
-- Request ID.
-
-For `member:add`, `member:remove`, and `member:edit`, the audit record SHALL also contain `target_user_id`. After the additional owner check completes it SHALL include the boolean `target_is_owner`. Omit this field if the check was skipped or failed.
-
-For `member:add` and `member:edit`, the audit record SHALL also contain the requested role.
+Each HTTP request SHALL have one start and one terminal check_decision audit event. Completed sets include trusted caller and subject, timestamp, request_id, decision_id, both versions, checks_count, allowed_count and denied_count. In context.checks record check_id, requested action/resource, applicable space_type, checked object and relation (null for shared creation), and computed decision per item. For members record target_user_id and applicable role, plus target_is_owner only when the additional check returned a boolean. Keep confirmed owner results even if a later call fails. Full reasons are stored in PostgreSQL.
 
 For the future `UpdateResource` idempotency mechanism, each replay or conflict attempt SHALL be recorded as one terminal operational HTTP audit event. Neither outcome creates a new authorization decision or writes to OpenFGA.
 
@@ -540,10 +530,10 @@ Use one nonzero X-Request-ID UUID or generate a transport UUID. A decoded nonzer
 
 ### Decision attempt audit
 
-For login, decision checks, resource synchronization and note filtering, audit starts as soon as the HTTP router selects the user operation, before request logging, metrics, authentication or decoding. A short circuit or panic before authentication SHALL produce a failed terminal event with stage `receive_request` even if the middleware already wrote an HTTP response and returned nil. Calling a user operation without its active audit event SHALL fail before JWT verification, identity lookup, evaluation or persistence, including direct service calls. Startup, dependency initialization and operator CLI commands use diagnostic logging. Each decision check attempt SHALL emit one terminal local domain audit event for operation `check_decision`, including authentication, body decoding, validation, identity lookup, OpenFGA, field policy, persistence and response-write failures. The event SHALL carry a nonzero correlation UUID, stage, status and safe error code/message on failure. A known request_id SHALL match the HTTP correlation ID. Only verified identities and validated operation metadata may be recorded. Failures before evaluation completes SHALL omit decision_id and decision. Once allow or deny is computed, the audit event SHALL retain decision_id, decision, policy_version and authorization_model_id. If PostgreSQL does not confirm the write, the event SHALL record status failed, stage save_decision and error_code decision_store_unavailable. The client SHALL receive HTTP 503 with the error and request_id. The audit identifier is available for reconciliation with PostgreSQL. If writing the response fails after persistence, keep the saved decision metadata. Preserve an earlier failure alongside any response-write failure. Panics SHALL be audited and propagated. Finalization uses a bounded context independent of request cancellation; RabbitMQ delivery is best effort after local logging.
+For login, decision checks, resource synchronization and note filtering, audit starts as soon as the HTTP router selects the user operation, before request logging, metrics, authentication or decoding. A short circuit or panic before authentication SHALL produce a failed terminal event with stage `receive_request` even if the middleware already wrote an HTTP response and returned nil. Calling a user operation without its active audit event SHALL fail before JWT verification, identity lookup, evaluation or persistence, including direct service calls. Startup, dependency initialization and operator CLI commands use diagnostic logging. Each decision check attempt SHALL emit one terminal local domain audit event for operation `check_decision`, including authentication, body decoding, validation, identity lookup, OpenFGA, field policy, persistence and response-write failures. The event SHALL carry a nonzero correlation UUID, stage, status and safe error code/message on failure. A known request_id SHALL match the HTTP correlation ID. Only verified identities and validated operation metadata may be recorded. Failures before evaluation completes SHALL omit decision_id and decision. Once all outcomes are computed, the audit event SHALL retain decision_id, per-item decisions, counts, policy_version and authorization_model_id. If PostgreSQL does not confirm the write, the event SHALL record status failed, stage save_decision and error_code decision_store_unavailable. The client SHALL receive HTTP 503 with the error and request_id. The audit identifier is available for reconciliation with PostgreSQL. If writing the response fails after persistence, keep the saved decision metadata. Preserve an earlier failure alongside any response-write failure. Panics SHALL be audited and propagated. Finalization uses a bounded context independent of request cancellation; RabbitMQ delivery is best effort after local logging.
 
 
-Every allow/deny logs caller, trusted subject, requested resource/action, checked object/relation, result, server time, request_id, decision_id and both policy versions. Member events add target_user_id and requested role where applicable. Shared space creation records no checked FGA object/relation. Personal space creation records the verified user object and has_personal_space relation. A completed event is logged locally and, when selected by the configured filters, sent to RabbitMQ on a bounded best-effort basis; delivery failure is logged without changing the result. Client context cannot replace trusted caller/time. Tokens, JWT claims, passwords and secrets are never logged.
+Record the completed set as specified in the Audit Record Contract. Member events add target_user_id and requested role where applicable. Shared space creation records no checked FGA object/relation. Personal space creation records the verified user object and has_personal_space relation. A completed event is logged locally and, when selected by the configured filters, sent to RabbitMQ on a bounded best-effort basis; delivery failure is logged without changing the result. Client context cannot replace trusted caller/time. Tokens, JWT claims, passwords and secrets are never logged.
 
 ## API and rollout references
 

@@ -8,13 +8,30 @@ import (
 	"github.com/google/uuid"
 )
 
-// validateRequest проверяет форму DTO и правила выбранной операции до внешних вызовов.
-// Назначаемая роль проверяется как часть операции member, а не как источник прав caller.
-func validateRequest(req model.CheckDecisionRequest) (string, string, error) {
+// validateRequest разрешает все цели до первого внешнего вызова.
+func validateRequest(req model.CheckDecisionRequest) ([]model.StoredCheck, error) {
 	if err := req.Validate(); err != nil {
-		return "", "", fmt.Errorf("validate input: %w", err)
+		return nil, fmt.Errorf("validate input: %w", err)
 	}
 
+	checks := make([]model.StoredCheck, len(req.Checks))
+	for i, c := range req.Checks {
+		object, relation, err := validateOperation(c, req.Subject.ID)
+		if err != nil {
+			return nil, model.IndexedDecisionError(i, err)
+		}
+
+		checks[i].DecisionCheck = c
+		if object != "" {
+			checks[i].CheckedObject = &object
+			checks[i].CheckedRelation = &relation
+		}
+	}
+
+	return checks, nil
+}
+
+func validateOperation(req model.DecisionCheck, subject uuid.UUID) (string, string, error) {
 	if err := validateActionAttributes(req); err != nil {
 		return "", "", fmt.Errorf("validate action attributes: %w", err)
 	}
@@ -23,7 +40,7 @@ func validateRequest(req model.CheckDecisionRequest) (string, string, error) {
 		return "", "", fmt.Errorf("validate resource attributes: %w", err)
 	}
 
-	object, relation, err := resolveTarget(req)
+	object, relation, err := resolveTarget(req, subject)
 	if err != nil {
 		return "", "", fmt.Errorf("resolve authorization target: %w", err)
 	}
@@ -31,7 +48,7 @@ func validateRequest(req model.CheckDecisionRequest) (string, string, error) {
 	return object, relation, nil
 }
 
-func validateResourceAttributes(r model.CheckDecisionRequest) error {
+func validateResourceAttributes(r model.DecisionCheck) error {
 	space := r.Resource.Attributes.SpaceID
 
 	requiresSpace := r.Resource.Type == model.ResourceTypeMember || (r.Action.Name == model.ActionNameCreate && r.Resource.Type != model.ResourceTypeSpace)
@@ -46,7 +63,7 @@ func validateResourceAttributes(r model.CheckDecisionRequest) error {
 	return validateRequestedSpaceType(r)
 }
 
-func validateRequestedSpaceType(r model.CheckDecisionRequest) error {
+func validateRequestedSpaceType(r model.DecisionCheck) error {
 	kind := r.Resource.Attributes.SpaceType
 	if r.Resource.Type == model.ResourceTypeSpace && r.Action.Name == model.ActionNameCreate {
 		if kind == nil {
@@ -63,7 +80,7 @@ func validateRequestedSpaceType(r model.CheckDecisionRequest) error {
 	return nil
 }
 
-func validateActionAttributes(r model.CheckDecisionRequest) error {
+func validateActionAttributes(r model.DecisionCheck) error {
 	fields := r.Action.Attributes.FieldMask
 	if r.Action.Name == model.ActionNameUpdate {
 		if len(fields) == 0 {
@@ -90,10 +107,10 @@ func validateActionAttributes(r model.CheckDecisionRequest) error {
 // resolveTarget выбирает объект и отношение из фиксированной матрицы действий.
 // Для create записи и member проверяется родительский space; для существующей записи — она сама.
 // Для создания personal проверяется отметка владельца, для shared пара пуста. Тип уже проверен validateRequestedSpaceType.
-func resolveTarget(r model.CheckDecisionRequest) (string, string, error) {
+func resolveTarget(r model.DecisionCheck, subject uuid.UUID) (string, string, error) {
 	if r.Resource.Type == model.ResourceTypeSpace && r.Action.Name == model.ActionNameCreate {
 		if *r.Resource.Attributes.SpaceType == model.SpaceKindPersonal {
-			return "user:" + r.Subject.ID.String(), model.RelationHasPersonalSpace, nil
+			return "user:" + subject.String(), model.RelationHasPersonalSpace, nil
 		}
 
 		return "", "", nil
@@ -140,7 +157,7 @@ func spaceRelation(action model.ActionName) string {
 	}
 }
 
-func recordRelation(r model.CheckDecisionRequest) string {
+func recordRelation(r model.DecisionCheck) string {
 	switch r.Action.Name {
 	case model.ActionNameCreate:
 		if r.Resource.Type == model.ResourceTypeNote {

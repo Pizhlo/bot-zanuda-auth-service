@@ -18,6 +18,7 @@ while pending:
         continue
     closed.add(name)
     for field in schema["properties"].values():
+        field = field.get("items", field)
         if "$ref" in field:
             pending.append(field["$ref"].rsplit("/", 1)[1])
 
@@ -36,4 +37,18 @@ for filename in ("swagger.json", "swagger.yaml", "docs.go"):
             raise SystemExit(f"{path}: expected one definition for {name}")
         if header + restriction not in data:
             data = data.replace(header, header + restriction)
+    for name in definitions:
+        if not name.endswith((".DecisionCheck", ".DecisionResult")):
+            continue
+        if filename.endswith(".yaml"):
+            marker = f"  {name}:"
+            key = "      check_id:"
+            pattern = "        pattern: '^[A-Za-z0-9-]{1,36}$'"
+        else:
+            marker = f'        "{name}": {{'
+            key = '                "check_id": {'
+            pattern = '                    "pattern": "^[A-Za-z0-9-]{1,36}$",'
+        pos = data.index(key, data.index(marker)) + len(key)
+        if not data.startswith("\n" + pattern, pos):
+            data = data[:pos] + "\n" + pattern + data[pos:]
     path.write_text(data)

@@ -5,6 +5,7 @@ package components_test
 import (
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -43,14 +44,14 @@ func TestDecisionWireChecks(t *testing.T) {
 				body["options"].(object)["consistency"] = tc.consistency
 			}
 			result := f.check(t, token, body, 200)
-			require.Equal(t, "allow", result["result"])
+			require.Equal(t, "allow", result["results"].([]any)[0].(object)["result"])
 			resource := tc.kind + ":" + tc.id
 			reason := "allowed_via_fga_relation"
 			if tc.action == "create" {
 				resource = "user:" + f.owner
 				reason = "first_personal_space"
 			}
-			reasons := result["reasons"].([]any)
+			reasons := result["results"].([]any)[0].(object)["reasons"].([]any)
 			require.Len(t, reasons, 1)
 			require.Equal(t, reason, reasons[0].(object)["code"])
 			require.NotEmpty(t, reasons[0].(object)["message"])
@@ -93,7 +94,7 @@ waiting:
 		service := f.launch(t, binary, fgaURL)
 		service.ready(t)
 		result := f.check(t, login(t), f.body("read", "space", f.space, object{}, object{}), 200)
-		require.Equal(t, "allow", result["result"])
+		require.Equal(t, "allow", result["results"].([]any)[0].(object)["result"])
 		version := result["meta"].(object)["policy_version"].(string)
 		require.Regexp(t, "^casbin:sha256:[0-9a-f]{64}$", version)
 		versions = append(versions, version)
@@ -163,5 +164,57 @@ func nextAuditEvent(t *testing.T, deliveries <-chan amqp.Delivery, requestID str
 				return event
 			}
 		}
+	}
+}
+
+// TestDecisionChunks наблюдает реальные обращения SDK, включая потерю второй порции.
+// Первая успешная порция не должна попасть в ответ или историю отдельно.
+func TestDecisionChunks(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		failAt, status, rows int
+	}{
+		{"complete", 0, 200, 1}, {"missing second chunk", 2, 503, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			spy := observeBatch(t, tc.failAt)
+			f.launch(t, "/app/main", spy.url).ready(t)
+			body := f.body("read", "space", f.space, object{}, object{})
+			checks := make([]object, 100)
+			for i := range checks {
+				checks[i] = f.body("read", "space", f.space, object{}, object{})["checks"].([]object)[0]
+				checks[i]["check_id"] = "owner-" + strconv.Itoa(i)
+			}
+			body["checks"] = checks
+			body["options"] = object{"include_reasons": false, "consistency": "minimize_latency"}
+			result := f.check(t, login(t), body, tc.status)
+			calls := spy.take("/batch-check")
+			require.Len(t, calls, 2)
+			for _, call := range calls {
+				require.Len(t, call["checks"], 50)
+				require.Equal(t, f.store.model, call["authorization_model_id"])
+				require.Equal(t, "MINIMIZE_LATENCY", call["consistency"])
+			}
+			var count int
+			require.NoError(t, f.db.QueryRowContext(t.Context(), "SELECT count(*) FROM auth.decisions WHERE request_id=$1", body["request_id"]).Scan(&count))
+			require.Equal(t, tc.rows, count)
+			if tc.failAt != 0 {
+				require.Equal(t, object{"request_id": body["request_id"], "error_code": "openfga_unavailable", "message": "Relationship check is unavailable"}, result)
+				return
+			}
+			var data []byte
+			require.NoError(t, f.db.QueryRowContext(t.Context(), "SELECT checks FROM auth.decisions WHERE decision_id=$1 AND request_id=$2", result["decision_id"], body["request_id"]).Scan(&data))
+			var saved []object
+			require.NoError(t, json.Unmarshal(data, &saved))
+			require.Len(t, saved, 100)
+			for i, c := range saved {
+				require.Equal(t, checks[i]["check_id"], c["check_id"])
+				require.Equal(t, "allow", c["result"])
+				require.Equal(t, []any{}, result["results"].([]any)[i].(object)["reasons"])
+				require.Equal(t, "allowed_via_fga_relation", c["reasons"].([]any)[0].(object)["code"])
+				require.NotEmpty(t, c["reasons"].([]any)[0].(object)["message"])
+			}
+		})
 	}
 }

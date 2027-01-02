@@ -54,6 +54,7 @@ type attempt struct {
 	panicID       uuid.UUID
 	stage         string
 	fields        audit.EventContext
+	checks        []audit.EventContext
 	failure       error
 	writeFailed   bool
 	finished      bool
@@ -136,49 +137,56 @@ func (a *attempt) at(stage string) {
 	}
 }
 
-func (a *attempt) operation(req model.CheckDecisionRequest) {
-	if a == nil {
-		return
+func (a *attempt) operation(checks []model.DecisionCheck) {
+	a.checks = make([]audit.EventContext, len(checks))
+	for i, c := range checks {
+		detail := audit.EventContext{"check_id": c.CheckID, fieldResource: string(c.Resource.Type) + ":" + c.Resource.ID.String(), fieldAction: c.Action.Name}
+		if kind := c.Resource.Attributes.SpaceType; kind != nil {
+			detail[model.AttributeSpaceType] = *kind
+		}
+
+		if c.Resource.Type == model.ResourceTypeMember {
+			detail[fieldTargetUserID] = c.Resource.ID.String()
+		}
+
+		if role := c.Action.Attributes.Role; role != nil {
+			detail[fieldRole] = *role
+		}
+
+		a.checks[i] = detail
 	}
 
-	a.fields[fieldResource] = string(req.Resource.Type) + ":" + req.Resource.ID.String()
-
-	a.fields[fieldAction] = req.Action.Name
-	if kind := req.Resource.Attributes.SpaceType; kind != nil {
-		a.fields[model.AttributeSpaceType] = *kind
-	}
-
-	if req.Resource.Type == model.ResourceTypeMember {
-		a.fields[fieldTargetUserID] = req.Resource.ID.String()
-	}
-
-	if role := req.Action.Attributes.Role; role != nil {
-		a.fields[fieldRole] = *role
-	}
+	a.fields["checks"] = a.checks
+	a.fields["checks_count"] = len(checks)
 }
 
-func (a *attempt) verifiedSubject(subjectID uuid.UUID, object, relation string) {
-	if a == nil {
-		return
-	}
-
+func (a *attempt) verifiedSubject(subjectID uuid.UUID, checks []model.StoredCheck) {
 	a.fields[audit.KeySubject] = string(model.SubjectTypeUser) + ":" + subjectID.String()
+	for i, c := range checks {
+		detail := a.checks[i]
 
-	a.fields[fieldCheckedObject], a.fields[fieldCheckedRelation] = nil, nil
-	if object != "" {
-		a.fields[fieldCheckedObject], a.fields[fieldCheckedRelation] = object, relation
+		detail[fieldCheckedObject], detail[fieldCheckedRelation] = nil, nil
+		if c.CheckedObject != nil {
+			detail[fieldCheckedObject], detail[fieldCheckedRelation] = *c.CheckedObject, *c.CheckedRelation
+		}
 	}
 
 	a.stage = stageCheckRelation
 }
 
-// evaluated сохраняет вычисленный исход до записи в БД. Успех записи определяет конечный этап.
+// evaluated сохраняет результаты до вставки для сверки при потере подтверждения БД.
 func (a *attempt) evaluated(resp model.CheckDecisionResponse) {
-	if a == nil {
-		return
+	allowed := 0
+
+	for i, result := range resp.Results {
+		a.checks[i][fieldDecision] = result.Result
+		if result.Allow {
+			allowed++
+		}
 	}
 
-	a.fields[fieldDecision], a.fields[fieldDecisionID] = resp.Result, resp.DecisionID.String()
+	a.fields["allowed_count"], a.fields["denied_count"] = allowed, len(resp.Results)-allowed
+	a.fields[fieldDecisionID] = resp.DecisionID.String()
 	a.fields[fieldPolicyVersion], a.fields[audit.KeyAuthorizationModelID] = resp.Meta.PolicyVersion, resp.Meta.AuthorizationModelID
 }
 

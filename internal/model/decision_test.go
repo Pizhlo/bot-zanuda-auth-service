@@ -2,6 +2,8 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,12 +13,12 @@ import (
 
 func decisionFixture() CheckDecisionRequest {
 	return CheckDecisionRequest{RequestID: uuid.MustParse("00000000-0000-4000-8000-000000000001"),
-		Subject:  DecisionSubject{Type: ResourceTypeUser, ID: uuid.MustParse("00000000-0000-4000-8000-000000000002")},
-		Resource: DecisionResource{Type: ResourceTypeNote, ID: uuid.MustParse("00000000-0000-4000-8000-000000000003")},
-		Action: DecisionAction{
-			Name:       ActionNameUpdate,
-			Attributes: DecisionActionAttributes{FieldMask: []string{"text", "title"}},
-		}}
+		Subject: DecisionSubject{Type: ResourceTypeUser, ID: uuid.MustParse("00000000-0000-4000-8000-000000000002")},
+		Checks: []DecisionCheck{{CheckID: "one", Resource: DecisionResource{Type: ResourceTypeNote, ID: uuid.MustParse("00000000-0000-4000-8000-000000000003")},
+			Action: DecisionAction{
+				Name:       ActionNameUpdate,
+				Attributes: DecisionActionAttributes{FieldMask: []string{"text", "title"}},
+			}}}}
 }
 
 func wantDecisionError(message string) require.ErrorAssertionFunc {
@@ -46,7 +48,8 @@ func wantDecisionRequestID(id uuid.UUID) func(*testing.T, CheckDecisionRequest) 
 }
 
 func wantDecisionMask(want CheckDecisionRequest, fields []string) func(*testing.T, CheckDecisionRequest) {
-	want.Action.Attributes.FieldMask = fields
+	want.Checks = []DecisionCheck{want.Checks[0]}
+	want.Checks[0].Action.Attributes.FieldMask = fields
 
 	return func(t *testing.T, got CheckDecisionRequest) {
 		t.Helper()
@@ -64,7 +67,7 @@ func TestDecodeDecision(t *testing.T) {
 
 	base := string(data)
 
-	wantUnchanged := wantDecisionMask(fixture, fixture.Action.Attributes.FieldMask)
+	wantUnchanged := wantDecisionMask(fixture, fixture.Checks[0].Action.Attributes.FieldMask)
 	wantInvalid := func(t require.TestingT, err error, _ ...any) {
 		require.ErrorIs(t, err, ErrInvalidDecisionRequest)
 	}
@@ -101,7 +104,7 @@ func TestDecodeDecision(t *testing.T) {
 		{"empty", "", noID, wantSyntaxError("body is required and must be a JSON object")},
 		{"incomplete object", `{"subject":{`, noID, wantSyntaxError("body contains incomplete JSON")},
 		{"incomplete value", `{"subject":{"id":`, noID, wantSyntaxError("body contains incomplete JSON")},
-		{"incomplete array", `{"action":{"attributes":{"field_mask":["text"`, noID, wantSyntaxError("body contains incomplete JSON")},
+		{"incomplete array", `{"checks":[{"action":{"attributes":{"field_mask":["text"`, noID, wantSyntaxError("body contains incomplete JSON")},
 		{"invalid syntax", `{"subject":{"id":!private-input}}`, noID, wantSyntaxError("body contains invalid JSON at byte")},
 		{"invalid separator", `{"subject":{"type":"user" !private-input}}`, noID, wantSyntaxError("body contains invalid JSON at byte")},
 		{"wrong root", `[]`, noID, wantSyntaxError("body must be a JSON object")},
@@ -121,7 +124,7 @@ func TestDecodeDecision(t *testing.T) {
 func TestCheckDecisionResponse(t *testing.T) {
 	t.Parallel()
 
-	data, err := json.Marshal(CheckDecisionResponse{Result: "deny", Reasons: []DecisionReason{}})
+	data, err := json.Marshal(CheckDecisionResponse{Results: []DecisionResult{{CheckID: "one", Result: "deny", Reasons: []DecisionReason{}}}})
 	require.NoError(t, err)
 
 	require.Contains(t, string(data), `"result":"deny"`)
@@ -159,10 +162,10 @@ func TestCheckDecisionRequestValidate(t *testing.T) {
 		return CheckDecisionRequest{
 			RequestID: base.RequestID,
 			Subject:   DecisionSubject{Type: base.Subject.Type, ID: base.Subject.ID, Attributes: DecisionSubjectAttributes{TelegramUserID: telegram}},
-			Action:    DecisionAction{Name: base.Action.Name, Attributes: DecisionActionAttributes{FieldMask: fields}},
-			Resource:  base.Resource,
-			Options:   DecisionOptions{Consistency: consistency},
-			Context:   ctx,
+			Checks: []DecisionCheck{{CheckID: "one", Action: DecisionAction{Name: base.Checks[0].Action.Name, Attributes: DecisionActionAttributes{FieldMask: fields}},
+				Resource: base.Checks[0].Resource}},
+			Options: DecisionOptions{Consistency: consistency},
+			Context: ctx,
 		}
 	}
 
@@ -194,20 +197,45 @@ func TestValidateIdentifiers(t *testing.T) {
 	id, subject, resource := uuid.New(), DecisionSubject{Type: ResourceTypeUser, ID: uuid.New()}, DecisionResource{Type: ResourceTypeNote, ID: uuid.New()}
 	action := DecisionAction{Name: ActionNameRead}
 
+	batch := func(count int) CheckDecisionRequest {
+		req := decisionFixture()
+		item := req.Checks[0]
+
+		req.Checks = make([]DecisionCheck, count)
+		for i := range req.Checks {
+			req.Checks[i] = item
+			req.Checks[i].CheckID = strconv.Itoa(i)
+		}
+
+		return req
+	}
+	badMask := batch(2)
+	badMask.Checks[1].Action.Attributes.FieldMask = []string{"title", "na\x00me"}
+	badID, repeated := batch(2), batch(2)
+	badID.Checks[1].CheckID = "bad_id"
+	repeated.Checks[1].CheckID = repeated.Checks[0].CheckID
+	sizeError := wantDecisionError("checks must contain 1 to 100 items")
+
 	for _, tc := range []struct {
 		name    string
 		req     CheckDecisionRequest
 		wantErr require.ErrorAssertionFunc
 	}{
-		{"valid", CheckDecisionRequest{RequestID: id, Subject: subject, Action: action, Resource: resource}, require.NoError},
+		{"valid", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one", Action: action, Resource: resource}}}, require.NoError},
+		{"empty checks", batch(0), sizeError},
+		{"maximum checks", batch(100), require.NoError},
+		{"too many checks", batch(101), sizeError},
+		{"invalid ID", badID, wantDecisionError("checks[1].check_id must match")},
+		{"duplicate ID", repeated, wantDecisionError("checks[1].check_id must be unique")},
+		{"NUL in second mask", badMask, wantDecisionError("checks[1].action.attributes.field_mask[1] must not contain U+0000")},
 		{"missing request", CheckDecisionRequest{}, wantDecisionError("request_id")},
 		{"missing subject", CheckDecisionRequest{RequestID: id}, wantDecisionError("subject.id")},
-		{"missing resource", CheckDecisionRequest{RequestID: id, Subject: subject}, wantDecisionError("resource.id")},
-		{"wrong subject type", CheckDecisionRequest{RequestID: id, Subject: DecisionSubject{ID: subject.ID, Type: ResourceTypeSpace}, Action: action, Resource: resource}, wantDecisionError("subject.type")},
-		{"blank action", CheckDecisionRequest{RequestID: id, Subject: subject, Action: DecisionAction{Name: "  "}, Resource: resource}, wantDecisionError("action.name")},
-		{"blank resource type", CheckDecisionRequest{RequestID: id, Subject: subject, Action: action, Resource: DecisionResource{ID: resource.ID, Type: "  "}}, wantDecisionError("resource.type")},
-		{"zero parent", CheckDecisionRequest{RequestID: id, Subject: subject, Action: action, Resource: DecisionResource{ID: resource.ID, Type: resource.Type, Attributes: DecisionResourceAttributes{SpaceID: &uuid.Nil}}}, wantDecisionError("resource.attributes.space_id")},
-		{"specified parent", CheckDecisionRequest{RequestID: id, Subject: subject, Action: action, Resource: DecisionResource{ID: resource.ID, Type: resource.Type, Attributes: DecisionResourceAttributes{SpaceID: new(uuid.New())}}}, require.NoError},
+		{"missing resource", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one"}}}, wantDecisionError("resource.id")},
+		{"wrong subject type", CheckDecisionRequest{RequestID: id, Subject: DecisionSubject{ID: subject.ID, Type: ResourceTypeSpace}, Checks: []DecisionCheck{{CheckID: "one", Action: action, Resource: resource}}}, wantDecisionError("subject.type")},
+		{"blank action", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one", Action: DecisionAction{Name: "  "}, Resource: resource}}}, wantDecisionError("action.name")},
+		{"blank resource type", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one", Action: action, Resource: DecisionResource{ID: resource.ID, Type: "  "}}}}, wantDecisionError("resource.type")},
+		{"zero parent", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one", Action: action, Resource: DecisionResource{ID: resource.ID, Type: resource.Type, Attributes: DecisionResourceAttributes{SpaceID: &uuid.Nil}}}}}, wantDecisionError("resource.attributes.space_id")},
+		{"specified parent", CheckDecisionRequest{RequestID: id, Subject: subject, Checks: []DecisionCheck{{CheckID: "one", Action: action, Resource: DecisionResource{ID: resource.ID, Type: resource.Type, Attributes: DecisionResourceAttributes{SpaceID: new(uuid.New())}}}}}, require.NoError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -261,6 +289,99 @@ func TestConsistencyPreference(t *testing.T) {
 			got := req.ConsistencyPreference()
 
 			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestDecodeDecisionChecks(t *testing.T) {
+	t.Parallel()
+
+	req := decisionFixture()
+	item := req.Checks[0]
+	item.CheckID = strings.Repeat("Z", 36)
+	req.Checks = append(req.Checks, item)
+	raw, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	valid := string(raw)
+	for _, tc := range []struct{ name, body, path string }{
+		{"maximum length", valid, ""},
+		{"duplicate id", strings.Replace(valid, item.CheckID, "one", 1), "checks[1].check_id must be unique"},
+		{"bad id", strings.Replace(valid, item.CheckID, "bad_id", 1), "checks[1].check_id must match"},
+		{"missing id", strings.Replace(valid, `"check_id":"`+item.CheckID+`",`, "", 1), "checks[1].check_id"},
+		{"null item", `{"checks":[{},null]}`, "checks[1] must not be null"},
+		{"repeated id key", strings.Replace(valid, item.CheckID, `abc","check_id":"def`, 1), "checks[1].check_id must appear only once"},
+		{"bad case", `{"checks":[{"Check_ID":"abc"}]}`, "checks[0] contains an unknown field"},
+		{"wrong type", `{"checks":[{"check_id":42}]}`, "checks[0].check_id must be a string"},
+		{"old format", `{"action":{},"resource":{}}`, "body contains an unknown field"},
+		{"not array", `{"checks":{}}`, "checks must be an array"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := DecodeDecision([]byte(tc.body))
+			if tc.path != "" {
+				wantDecisionError(tc.path)(t, err)
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, req, got)
+		})
+	}
+}
+
+func TestIndexedDecisionError(t *testing.T) {
+	t.Parallel()
+
+	cause := InvalidDecisionRequest("resource.id must be a nonzero UUID")
+	for _, tc := range []struct {
+		name string
+		err  error
+		want require.ErrorAssertionFunc
+	}{
+		{"validation", cause, func(t require.TestingT, err error, _ ...any) {
+			require.ErrorIs(t, err, ErrInvalidDecisionRequest)
+
+			var validation *DecisionValidationError
+			require.ErrorAs(t, err, &validation)
+			require.EqualError(t, validation, "checks[2].resource.id must be a nonzero UUID")
+		}},
+		{"unrelated", errors.ErrUnsupported, func(t require.TestingT, err error, _ ...any) {
+			require.Equal(t, errors.ErrUnsupported, err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := IndexedDecisionError(2, tc.err)
+			tc.want(t, got)
+			require.ErrorIs(t, got, tc.err)
+		})
+	}
+}
+
+func TestDecisionCheckValidate(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name    string
+		field   string
+		wantErr require.ErrorAssertionFunc
+	}{
+		{"unknown unicode", "поле🌙", require.NoError},
+		{"technical", "timestamp", require.NoError},
+		{"blank", "  ", wantDecisionError("field_mask must contain nonempty field names")},
+		{"NUL", "a\x00b", wantDecisionError("action.attributes.field_mask[1] must not contain U+0000")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			c := decisionFixture().Checks[0]
+			c.Action.Attributes.FieldMask[1] = tc.field
+
+			err := c.validate()
+			tc.wantErr(t, err)
 		})
 	}
 }

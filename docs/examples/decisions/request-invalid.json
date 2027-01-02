@@ -1,0 +1,29 @@
+{
+  "request_id": "643119be-236e-475b-b29d-d01dd47c87a0",
+  "subject": {
+    "type": "user",
+    "id": "5b455ab4-1f63-40f6-83c8-302db5a61c73"
+  },
+  "checks": [
+    {
+      "check_id": "read-note",
+      "action": {
+        "name": "read"
+      },
+      "resource": {
+        "type": "note",
+        "id": "89a04b2d-6c4c-4d53-a8e5-f0786539d2a0"
+      }
+    },
+    {
+      "check_id": "edit-note",
+      "action": {
+        "name": "update"
+      },
+      "resource": {
+        "type": "note",
+        "id": "89a04b2d-6c4c-4d53-a8e5-f0786539d2a0"
+      }
+    }
+  ]
+}
